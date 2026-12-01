@@ -25,6 +25,8 @@ builder.Services.AddSingleton<IRfidTagRepository, RfidTagRepository>();
 
 builder.Services.AddSingleton<AuthorizationService>();
 
+builder.Services.AddSingleton<StationAdmission>();
+
 var app = builder.Build();
 
 app.MapGrpcService<StationLinkService>();

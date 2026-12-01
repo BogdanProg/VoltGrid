@@ -1,7 +1,6 @@
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.EntityFrameworkCore;
 using VoltGrid.Contracts.Station.V1;
-using VoltGrid.Domain;
 using VoltGrid.Infrastructure.Persistence;
 
 namespace VoltGrid.Gateway.Handlers;
@@ -10,38 +9,35 @@ public class HeartbeatHandler
 {
     private readonly ILogger<HeartbeatHandler> _logger;
     private readonly IDbContextFactory<VoltGridDbContext> _dbFactory;
+    private readonly StationAdmission _admission;
 
     public HeartbeatHandler(
         ILogger<HeartbeatHandler> logger,
-        IDbContextFactory<VoltGridDbContext> dbFactory)
+        IDbContextFactory<VoltGridDbContext> dbFactory,
+        StationAdmission admission)
     {
         _logger = logger;
         _dbFactory = dbFactory;
+        _admission = admission;
     }
-    
+
     public async Task<ServerMessage> HandleAsync(StreamState state, CancellationToken ct)
     {
-        bool admitted;
-        if (state.RefusedInStream)
+        if (!await _admission.IsAdmittedAsync(state, ct))
         {
-            admitted = false;
-        }
-        else
-        {
-            try
-            {
-                admitted = await RecordHeartbeatAsync(state.StationId, state.AcceptedInStream, ct);
-            }
-            catch (Exception ex) when (DatabaseErrors.IsUnavailable(ex))
-            {
-                _logger.LogError(ex, "Heartbeat of {StationId} not recorded: database unavailable", state.StationId);
-                admitted = state.AcceptedInStream;
-            }
+            return NotAccepted();
         }
 
-        if (!admitted)
+        try
         {
-            return new ServerMessage { Error = new ErrorResponse { Code = ErrorCode.NotAccepted } };
+            if (!await RecordHeartbeatAsync(state.StationId, ct))
+            {
+                return NotAccepted();
+            }
+        }
+        catch (Exception ex) when (DatabaseErrors.IsUnavailable(ex))
+        {
+            _logger.LogError(ex, "Heartbeat of {StationId} not recorded: database unavailable", state.StationId);
         }
 
         return new ServerMessage
@@ -50,8 +46,7 @@ public class HeartbeatHandler
         };
     }
 
-    private async Task<bool> RecordHeartbeatAsync(
-        string stationId, bool admittedInStream, CancellationToken ct)
+    private async Task<bool> RecordHeartbeatAsync(string stationId, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var station = await db.ChargingStations.FindAsync([stationId], ct);
@@ -60,13 +55,11 @@ public class HeartbeatHandler
             return false;
         }
 
-        if (!admittedInStream && station.LastBootStatus != LastBootStatus.Accepted)
-        {
-            return false;
-        }
-
         station.RecordHeartbeat(DateTimeOffset.UtcNow);
         await db.SaveChangesAsync(ct);
         return true;
     }
+
+    private static ServerMessage NotAccepted() =>
+        new() { Error = new ErrorResponse { Code = ErrorCode.NotAccepted } };
 }
