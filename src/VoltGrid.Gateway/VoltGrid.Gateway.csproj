@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\VoltGrid.Contracts\VoltGrid.Contracts.csproj" />
+    <ProjectReference Include="..\VoltGrid.Application\VoltGrid.Application.csproj" />
     <ProjectReference Include="..\VoltGrid.Infrastructure\VoltGrid.Infrastructure.csproj" />
   </ItemGroup>
 

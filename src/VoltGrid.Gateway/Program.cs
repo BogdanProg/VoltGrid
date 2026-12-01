@@ -27,6 +27,8 @@ builder.Services.AddSingleton<AuthorizationService>();
 
 builder.Services.AddSingleton<StationAdmission>();
 
+builder.Services.AddSingleton<AuthorizeHandler>();
+
 var app = builder.Build();
 
 app.MapGrpcService<StationLinkService>();
