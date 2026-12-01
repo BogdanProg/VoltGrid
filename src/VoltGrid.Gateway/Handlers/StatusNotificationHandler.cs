@@ -9,13 +9,16 @@ public class StatusNotificationHandler
 {
     private readonly ILogger<StatusNotificationHandler> _logger;
     private readonly IDbContextFactory<VoltGridDbContext> _dbFactory;
+    private readonly StationAdmission _admission;
 
     public StatusNotificationHandler(
         ILogger<StatusNotificationHandler> logger,
-        IDbContextFactory<VoltGridDbContext> dbFactory)
+        IDbContextFactory<VoltGridDbContext> dbFactory,
+        StationAdmission admission)
     {
         _logger = logger;
         _dbFactory = dbFactory;
+        _admission = admission;
     }
 
     public async Task<ServerMessage> HandleAsync(StreamState state, StatusNotification notification, CancellationToken ct)
@@ -26,67 +29,41 @@ public class StatusNotificationHandler
             _logger.LogWarning("Station {StationId} connector {ConnectorNumber} reported unrecognised status {ReportedStatus}, recorded as Unknown", state.StationId, notification.ConnectorNumber, notification.ConnectorStatus);
         }
 
-        ErrorCode? error = null;
-        if (state.RefusedInStream)
+        if (!await _admission.IsAdmittedAsync(state, ct))
         {
-            error = ErrorCode.NotAccepted;
-        }
-        else
-        {
-            try
-            {
-                var admitted = await RecordConnectorStatusAsync(
-                    state.StationId,
-                    state.AcceptedInStream,
-                    notification.ConnectorNumber,
-                    connectorStatus,
-                    ct);
-                if (!admitted)
-                {
-                    error = ErrorCode.NotAccepted;
-                }
-            }
-            catch (Exception ex) when (DatabaseErrors.IsUnavailable(ex))
-            {
-                _logger.LogError(ex, "Status of {StationId} connector {ConnectorNumber} not recorded: database unavailable", state.StationId, notification.ConnectorNumber);
-                error = state.AcceptedInStream ? ErrorCode.RetryLater : ErrorCode.NotAccepted;
-            }
+            return ErrorReply(ErrorCode.NotAccepted);
         }
 
-        if (error is not null)
+        try
         {
-            return new ServerMessage { Error = new ErrorResponse { Code = error.Value } };
+            await RecordConnectorStatusAsync(state.StationId, notification.ConnectorNumber, connectorStatus, ct);
+        }
+        catch (Exception ex) when (DatabaseErrors.IsUnavailable(ex))
+        {
+            _logger.LogError(ex, "Status of {StationId} connector {ConnectorNumber} not recorded: database unavailable", state.StationId, notification.ConnectorNumber);
+            return ErrorReply(ErrorCode.RetryLater);
         }
 
         return new ServerMessage { StatusNotificationResponse = new StatusNotificationResponse() };
     }
 
-    private async Task<bool> RecordConnectorStatusAsync(
-        string stationId, bool admittedInStream, int connectorNumber, ConnectorStatus status, CancellationToken ct)
+    private async Task RecordConnectorStatusAsync(
+        string stationId, int connectorNumber, ConnectorStatus status, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var station = await db.ChargingStations.FindAsync([stationId], ct);
-        if (station is null)
-        {
-            return false;
-        }
-
-        if (!admittedInStream && station.LastBootStatus != LastBootStatus.Accepted)
-        {
-            return false;
-        }
-
         var connector = await db.Connectors.FindAsync([stationId, connectorNumber], ct);
         if (connector is null)
         {
             _logger.LogWarning("For {StationId} Connector {ConnectorNumber} not found, status {Status} can't be changed", stationId, connectorNumber, status);
-            return true;
+            return;
         }
 
         connector.ChangeStatus(status);
         await db.SaveChangesAsync(ct);
-        return true;
     }
+
+    private static ServerMessage ErrorReply(ErrorCode code) =>
+        new() { Error = new ErrorResponse { Code = code } };
 
     private static ConnectorStatus ToDomain(ConnectorSentStatus status) => status switch
     {
