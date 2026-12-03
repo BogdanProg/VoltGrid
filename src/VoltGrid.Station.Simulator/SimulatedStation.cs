@@ -11,6 +11,7 @@ public class SimulatedStation
     private const int StatusRetrySeconds = 15;
     private const int ReconnectBaseDelaySeconds = 1;
     private const int ReconnectMaxDelaySeconds = 60;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     private readonly StationOptions _options;
     private readonly StationLink.StationLinkClient _client;
@@ -104,25 +105,33 @@ public class SimulatedStation
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
         StationMessage message)
     {
-        var messageId = ++_lastMessageId;
-        message.MessageId = messageId.ToString();
-        await call.RequestStream.WriteAsync(message);
-        Log($"Sent message {messageId}: {message.PayloadCase}");
-
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(ReplyTimeoutSeconds));
-        var hasReply = await call.ResponseStream.MoveNext(timeout.Token);
-        if (!hasReply)
+        await _sendLock.WaitAsync();
+        try
         {
-            throw new RpcException(new Status(StatusCode.Unavailable, $"Gateway closed the stream without replying to message {messageId}"));
-        }
+            var messageId = ++_lastMessageId;
+            message.MessageId = messageId.ToString();
+            await call.RequestStream.WriteAsync(message);
+            Log($"Sent message {messageId}: {message.PayloadCase}");
+            
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(ReplyTimeoutSeconds));
+            var hasReply = await call.ResponseStream.MoveNext(timeout.Token);
+            if (!hasReply)
+            {
+                throw new RpcException(new Status(StatusCode.Unavailable, $"Gateway closed the stream without replying to message {messageId}"));
+            }
 
-        var reply = call.ResponseStream.Current;
-        if (reply.MessageId != message.MessageId)
+            var reply = call.ResponseStream.Current;
+            if (reply.MessageId != message.MessageId)
+            {
+                throw new InvalidOperationException($"Reply id {reply.MessageId} does not match message id {message.MessageId}");
+            }
+
+            return reply;
+        }
+        finally
         {
-            throw new InvalidOperationException($"Reply id {reply.MessageId} does not match message id {message.MessageId}");
+            _sendLock.Release();
         }
-
-        return reply;
     }
 
     private async Task<BootNotificationResponse> BootAsync(
