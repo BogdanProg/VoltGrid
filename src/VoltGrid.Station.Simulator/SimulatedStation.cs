@@ -62,7 +62,7 @@ public class SimulatedStation
                         }
 
                         _reconnectAttempt = 0;
-                        await HeartbeatLoopAsync(call, _heartbeatIntervalSeconds);
+                        await RunFlowsAsync(call);
                     }
                     catch (StationNotAcceptedException ex) when (!bootedInThisCall)
                     {
@@ -103,9 +103,9 @@ public class SimulatedStation
 
     private async Task<ServerMessage> SendAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
-        StationMessage message)
+        StationMessage message, CancellationToken ct =  default)
     {
-        await _sendLock.WaitAsync();
+        await _sendLock.WaitAsync(ct);
         try
         {
             var messageId = ++_lastMessageId;
@@ -130,7 +130,7 @@ public class SimulatedStation
         }
         finally
         {
-            _sendLock.Release();
+           _sendLock.Release();
         }
     }
 
@@ -218,14 +218,14 @@ public class SimulatedStation
 
     private async Task HeartbeatLoopAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
-        int intervalSeconds)
+        int intervalSeconds, CancellationToken ct)
     {
         var heartbeatMessage = new StationMessage { Heartbeat = new Heartbeat() };
 
         while (true)
         {
-            await Task.Delay(TimeSpan.FromSeconds(intervalSeconds));
-            var reply = await SendAsync(call, heartbeatMessage);
+            await Task.Delay(TimeSpan.FromSeconds(intervalSeconds), ct);
+            var reply = await SendAsync(call, heartbeatMessage, ct);
 
             if (reply.PayloadCase == ServerMessage.PayloadOneofCase.HeartbeatResponse)
             {
@@ -238,6 +238,56 @@ public class SimulatedStation
             else
             {
                 throw new InvalidOperationException($"Unexpected reply to heartbeat: {reply}");
+            }
+        }
+    }
+    private async Task DriverFlowAsync(
+        AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
+        CancellationToken ct)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(_options.DriverDelaySeconds), ct);
+
+        var authorizeMessage = new StationMessage
+        {
+            Authorize = new Authorize { IdTag = _options.DriverIdTag }
+        };
+        var reply = await SendAsync(call, authorizeMessage, ct);
+        
+        Log($"Driver presented tag {_options.DriverIdTag}, reply: {reply}");
+    }
+    
+    private async Task RunFlowsAsync(AsyncDuplexStreamingCall<StationMessage, ServerMessage> call)
+    {
+        using var stop = new CancellationTokenSource();
+
+        var flows = new List<Task>
+        {
+            HeartbeatLoopAsync(call, _heartbeatIntervalSeconds, stop.Token),
+            DriverFlowAsync(call, stop.Token)
+        };
+
+        try
+        {
+            while (flows.Count > 0)
+            {
+                var finished = await Task.WhenAny(flows);
+                flows.Remove(finished);
+                await finished;
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            foreach (var flow in flows)
+            {
+                try
+                {
+                    await flow;
+                }
+                catch (Exception ex)
+                {
+                    Log($"Flow stopped: {ex.GetType().Name}");
+                }
             }
         }
     }

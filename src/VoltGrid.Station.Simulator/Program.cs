@@ -9,7 +9,9 @@ var options = new StationOptions(
     Model: "Plus",
     SerialNumber: "123",
     FirmwareVersion: "1.0.5",
-    ConnectorNumbers: [1, 2]);
+    ConnectorNumbers: [1, 2],
+    DriverIdTag: "01A1B2C3D4",
+    DriverDelaySeconds: 30);
 
 using var channel = GrpcChannel.ForAddress(GatewayAddress);
 var client = new StationLink.StationLinkClient(channel);

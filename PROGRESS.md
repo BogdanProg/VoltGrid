@@ -64,6 +64,7 @@ By stage:
 - 5.5 / 9.4: partial unique index "one active session per connector"
 - 8.4: `LastHeartbeat` is not updated while the database is down; a station may look offline after a long outage
 - 9.1: two streams with the same station-id are both accepted (the new one should evict the old)
+- 9.3: split SimulatedStation: transport (SendAsync, lock, message ids) into its own class, together with the read loop
 - 9.5: `kill -9` skips cleanup in `Connect`; a Redis registry entry would stay behind (TTL, lease)
 - 9: revisit logic placement (admission and heartbeat in Gateway; sessions, authorization, tariffs to `Charging.Api`; statuses to Kafka at 7)
 - 10.3: jitter for boot retry (30 s) and status retry (15 s)
