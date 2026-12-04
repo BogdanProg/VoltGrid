@@ -19,6 +19,7 @@ public class SimulatedStation
     
     private int _lastMessageId;
     private bool _accepted;
+    private bool _driverDone;
     private int _heartbeatIntervalSeconds = MinHeartbeatIntervalSeconds;
     private int _reconnectAttempt;
 
@@ -247,24 +248,32 @@ public class SimulatedStation
     {
         await Task.Delay(TimeSpan.FromSeconds(_options.DriverDelaySeconds), ct);
 
-        var authorizeMessage = new StationMessage
+        var status = await AuthorizeAsync(call, _options.DriverIdTag, ct);
+        switch (status)
         {
-            Authorize = new Authorize { IdTag = _options.DriverIdTag }
-        };
-        var reply = await SendAsync(call, authorizeMessage, ct);
+            case AuthorizationStatus.Accepted:
+                Log($"Driver tag {_options.DriverIdTag} accepted");
+                break;
+            case null:
+                Log("Gateway asked to retry later, driver walks away");
+                break;
+            default:
+                Log($"Driver tag {_options.DriverIdTag} refused: {status}, driver walks away");
+                break;
+        }
         
-        Log($"Driver presented tag {_options.DriverIdTag}, reply: {reply}");
+        _driverDone = true;
     }
     
     private async Task RunFlowsAsync(AsyncDuplexStreamingCall<StationMessage, ServerMessage> call)
     {
         using var stop = new CancellationTokenSource();
 
-        var flows = new List<Task>
+        var flows = new List<Task> { HeartbeatLoopAsync(call, _heartbeatIntervalSeconds, stop.Token) };
+        if (!_driverDone)
         {
-            HeartbeatLoopAsync(call, _heartbeatIntervalSeconds, stop.Token),
-            DriverFlowAsync(call, stop.Token)
-        };
+            flows.Add(DriverFlowAsync(call, stop.Token));
+        }
 
         try
         {
@@ -290,5 +299,35 @@ public class SimulatedStation
                 }
             }
         }
+    }
+    
+    private async Task<AuthorizationStatus?> AuthorizeAsync(
+        AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
+        string idTag,
+        CancellationToken ct)
+    {
+        var authorizeMessage = new StationMessage
+        {
+            Authorize = new Authorize { IdTag = idTag }
+        };
+        var reply = await SendAsync(call, authorizeMessage, ct);
+
+        if (reply.PayloadCase == ServerMessage.PayloadOneofCase.AuthorizeResponse
+            && reply.AuthorizeResponse.Status != AuthorizationStatus.Unspecified)
+        {
+            return reply.AuthorizeResponse.Status;
+        }
+
+        if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.RetryLater)
+        {
+            return null;
+        }
+
+        if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
+        {
+            throw new StationNotAcceptedException($"Authorize {reply.MessageId} not accepted");
+        }
+        
+        throw new InvalidOperationException($"Unexpected reply to authorize: {reply}");
     }
 }
