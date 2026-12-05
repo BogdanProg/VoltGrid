@@ -17,6 +17,7 @@ message StationMessage{
     Heartbeat heartbeat = 3;
     StatusNotification status_notification = 4;
     Authorize authorize = 5;
+    StartTransaction start_transaction = 6;
   }
 }
 
@@ -28,6 +29,7 @@ message ServerMessage{
     HeartbeatResponse heartbeat_response = 4;
     StatusNotificationResponse status_notification_response = 5;
     AuthorizeResponse authorize_response = 6;
+    StartTransactionResponse start_transaction_response = 7;
   }
 }
 
@@ -72,8 +74,6 @@ message BootNotification{
 
 message BootNotificationResponse{
   RegistrationStatus status = 1;
-  // ACCEPTED: send Heartbeat at this interval.
-  // PENDING / REJECTED: retry BootNotification after this delay.
   int32 heartbeat_interval_seconds = 2;
   google.protobuf.Timestamp current_time = 3;
 }
@@ -84,23 +84,31 @@ message HeartbeatResponse{
   google.protobuf.Timestamp current_time = 1;
 }
 
-// A driver presented a tag at the station: may it start charging?
 message Authorize {
-  // Tag UID as read by the station. Up to 20 characters, case-insensitive (OCPP idTag).
   string id_tag = 1;
 }
 
-// Business answer to Authorize. Station-level problems (not admitted, database down) come as ErrorResponse instead.
 message AuthorizeResponse {
   AuthorizationStatus status = 1;
 }
 
 enum AuthorizationStatus {
-  // Never sent on purpose: a reply without a status is a protocol violation, never an acceptance.
   AUTHORIZATION_STATUS_UNSPECIFIED = 0;
   AUTHORIZATION_STATUS_ACCEPTED = 1;
   AUTHORIZATION_STATUS_BLOCKED = 2;
   AUTHORIZATION_STATUS_EXPIRED = 3;
-  // Unknown tag or a malformed one (empty, longer than 20 characters).
   AUTHORIZATION_STATUS_INVALID = 4;
+  AUTHORIZATION_STATUS_CONCURRENT_TX = 5;
+}
+
+message StartTransaction {
+  string transaction_id = 1;
+  int32 connector_number = 2;
+  string id_tag = 3;
+  optional int64 meter_start_wh = 4;
+  google.protobuf.Timestamp start_time = 5;
+}
+
+message StartTransactionResponse {
+  AuthorizationStatus status = 1;
 }
