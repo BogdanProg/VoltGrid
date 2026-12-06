@@ -13,16 +13,16 @@ public class AuthorizationService
         _tags = tags;
     }
 
-    public async Task<AuthorizationDecision> AuthorizeAsync(string idTag, CancellationToken ct)
+    public async Task<AuthorizationResult> AuthorizeAsync(string idTag, CancellationToken ct)
     {
         var tagId = idTag.Trim().ToUpperInvariant();
         if (tagId.Length == 0 || tagId.Length > MaxTagLength)
-            return AuthorizationDecision.Invalid;
+            return new AuthorizationResult(AuthorizationDecision.Invalid, tagId);
 
         var tag = await _tags.FindAsync(tagId, ct);
         if (tag is null)
-            return AuthorizationDecision.Invalid;
+            return new AuthorizationResult(AuthorizationDecision.Invalid, tagId);
 
-        return tag.CheckAuthorization(DateTimeOffset.UtcNow);
+        return new AuthorizationResult(tag.CheckAuthorization(DateTimeOffset.UtcNow), tagId);
     }
 }

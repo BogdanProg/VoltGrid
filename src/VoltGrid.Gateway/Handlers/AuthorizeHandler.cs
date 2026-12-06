@@ -30,7 +30,7 @@ public class AuthorizeHandler
         AuthorizationDecision decision;
         try
         {
-            decision = await _authorization.AuthorizeAsync(authorize.IdTag, ct);
+            decision = (await _authorization.AuthorizeAsync(authorize.IdTag, ct)).Decision;
         }
         catch (Exception ex) when (DatabaseErrors.IsUnavailable(ex))
         {
