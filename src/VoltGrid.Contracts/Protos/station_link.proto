@@ -42,8 +42,14 @@ enum RegistrationStatus{
 
 enum ErrorCode{
   ERROR_CODE_UNSPECIFIED = 0;
+  // The station is not admitted: send BootNotification first.
   ERROR_CODE_NOT_ACCEPTED = 1;
+  // A temporary server problem (database down): the same message may succeed later.
   ERROR_CODE_RETRY_LATER = 2;
+  // The request cannot be fulfilled as sent, and resending the same message will not help:
+  // e.g. an unknown connector, a connector whose tariff is inactive, a missing meter reading.
+  // Not the driver's fault: the station must not supply energy; the reason is in the Gateway log.
+  ERROR_CODE_INVALID_REQUEST = 3;
 }
 
 message ErrorResponse{

@@ -53,7 +53,7 @@ Repo and build:
 - README: stations are not authenticated (deliberate limitation)
 
 Contract and Gateway:
-- Error code for invalid station data (OCPP `FormatViolation`); an unsupported payload gets no reply, so the station waits 35 s
+- `INVALID_REQUEST` is used by StartTransaction only (4.2); an unsupported payload still gets no reply (OCPP `NotImplemented`), so the station waits 35 s
 - "Unknown command" reply (OCPP `NotImplemented`), with the first command Gateway sends
 - `DatabaseErrors.IsUnavailable` also catches schema errors; narrow to `IsTransient`, keep 57P01 (first error after `docker compose stop postgres`) as "unavailable"
 - Heartbeat interval is a constant; move to `appsettings.json` when needed
