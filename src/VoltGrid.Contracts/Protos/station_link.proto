@@ -47,7 +47,7 @@ enum ErrorCode{
   // A temporary server problem (database down): the same message may succeed later.
   ERROR_CODE_RETRY_LATER = 2;
   // The request cannot be fulfilled as sent, and resending the same message will not help:
-  // e.g. an unknown connector, a connector whose tariff is inactive, a missing meter reading.
+  // e.g. an unknown connector, a connector whose tariff is inactive, a missing meter reading, a new message may succeed
   // Not the driver's fault: the station must not supply energy; the reason is in the Gateway log.
   ERROR_CODE_INVALID_REQUEST = 3;
 }
