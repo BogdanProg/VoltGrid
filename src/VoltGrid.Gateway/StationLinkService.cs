@@ -11,19 +11,22 @@ public class StationLinkService : StationLink.StationLinkBase
     private readonly HeartbeatHandler _heartbeat;
     private readonly StatusNotificationHandler _status;
     private readonly AuthorizeHandler _authorize;
+    private readonly StartTransactionHandler _startTransaction;
 
     public StationLinkService(
         ILogger<StationLinkService> logger,
         BootNotificationHandler boot,
         HeartbeatHandler heartbeat,
         StatusNotificationHandler status,
-        AuthorizeHandler authorize)
+        AuthorizeHandler authorize,
+        StartTransactionHandler startTransaction)
     {
         _logger = logger;
         _boot = boot;
         _heartbeat = heartbeat;
         _status = status;
         _authorize = authorize;
+        _startTransaction = startTransaction;
     }
 
     public override async Task Connect(
@@ -54,6 +57,7 @@ public class StationLinkService : StationLink.StationLinkBase
                     StationMessage.PayloadOneofCase.Heartbeat => await _heartbeat.HandleAsync(state, context.CancellationToken),
                     StationMessage.PayloadOneofCase.StatusNotification => await _status.HandleAsync(state, message.StatusNotification, context.CancellationToken),
                     StationMessage.PayloadOneofCase.Authorize => await _authorize.HandleAsync(state, message.Authorize, context.CancellationToken),
+                    StationMessage.PayloadOneofCase.StartTransaction => await _startTransaction.HandleAsync(state, message.StartTransaction, context.CancellationToken),
                     _ => null
                 };
 

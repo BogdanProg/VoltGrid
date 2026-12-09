@@ -4,6 +4,7 @@ using VoltGrid.Gateway.Handlers;
 using VoltGrid.Infrastructure.Persistence;
 using VoltGrid.Application.Authorization;
 using VoltGrid.Infrastructure.Persistence.Repositories;
+using VoltGrid.Application.Sessions;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -28,6 +29,16 @@ builder.Services.AddSingleton<AuthorizationService>();
 builder.Services.AddSingleton<StationAdmission>();
 
 builder.Services.AddSingleton<AuthorizeHandler>();
+
+builder.Services.AddSingleton<IConnectorRepository, ConnectorRepository>();
+
+builder.Services.AddSingleton<ITariffRepository, TariffRepository>();
+
+builder.Services.AddSingleton<IChargingSessionRepository, ChargingSessionRepository>();
+
+builder.Services.AddSingleton<StartTransactionService>();
+
+builder.Services.AddSingleton<StartTransactionHandler>();
 
 var app = builder.Build();
 
