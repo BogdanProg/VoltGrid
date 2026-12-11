@@ -110,3 +110,38 @@
 **Why.** The tag rule is needed by Authorize, `StartTransaction` and a remote start, so it lives on the tag. Application cannot reference Infrastructure (a cycle), so it declares a port: calls go outwards, dependencies point inwards, and storage (stage 5) or host (stage 9) can change without touching Application. Normalising makes lookups independent of reader firmware. Without the tag record nobody charges (decisions 5, 7). `UNSPECIFIED = 0` turns a forgotten status into a protocol violation, not an acceptance. With admission in one class, the next change of the rule (9.1) is made once.
 
 **Cost.** During a database outage nobody starts charging (real stations fall back to a local list, OCPP `LocalAuthorizeOffline`). A stream without a boot costs two queries per heartbeat. Rare edge cases changed with the admission move: if the database fails between the check and the write, a heartbeat gets the time and a status gets `RETRY_LATER`. No unit tests until stage 16.
+
+## 11. Session start: the station owns the transaction id, checks go in a fixed order
+*Stage 4.2 · 2026-12-11*
+
+**Decision.**
+- Contract: StartTransaction carries transaction_id, connector_number, id_tag, meter_start_wh and start_time. The station generates transaction_id (a UUID, up to 36 characters) and sends the same one on every retry of that start. meter_start_wh is an optional int64 in Wh. start_time comes from the station clock.
+- The reply reuses AuthorizationStatus. CONCURRENT_TX is new and only StartTransaction sends it. New error code INVALID_REQUEST: not the driver's fault, sending the same message again will not help.
+- Any answer other than ACCEPTED means no session was created and the station must not supply energy.
+- The Gateway handler checks admission first, then the data the database would reject (empty or too long transaction_id, missing or out of range meter, missing start_time).
+- StartTransactionService checks in this order: connector, tariff, tag, active session for the tag. Unknown connector or inactive tariff gives INVALID_REQUEST. Tag problems and CONCURRENT_TX are answered with a status. Then ChargingSession.Start fixes the tariff and price.
+- The tag is checked again at start. AuthorizationService returns the normalised tag id together with the decision.
+- Simulator: heartbeat and the driver share one stream through a SemaphoreSlim, one request in flight. If one flow fails, the other is cancelled and awaited. The driver comes once per process. RETRY_LATER on Authorize means the driver walks away, on StartTransaction the same start is resent after 15 s. Connector state lives for the whole process and is reported after every reconnect.
+
+**Why.**
+- A retry has to carry the same key, otherwise Gateway cannot tell it from a new start. OCPP 2.0.1 moved the id to the station for this reason. message_id cannot do it, it changes with every attempt (decision 9).
+- Protobuf has no decimal and double is not used for money. int32 would overflow in about 1.6 years on a 150 kW connector. Without optional a forgotten field arrives as 0 and the bill would cover the whole meter history.
+- The start happened at the station and the message can arrive later after retries, so its clock wins.
+- Error codes differ by what the station has to do: boot again, retry, or give up.
+- Things no tag can fix are checked first. The driver gets the answer that tells him what to do next, and the operator sees a broken connector on the first attempt.
+- The station may start without Authorize (local list, firmware bug) and Gateway keeps no state between messages, so the tag is checked again.
+- Charging at a tariff the operator switched off means a wrong invoice found weeks later, same logic as decision 5.
+- A status for an unknown connector is accepted (decision 7) but a start is refused: a status only informs, a start is money.
+- The semaphore solves exactly this problem. A read loop is needed only when Gateway starts sending first (9.3). OCPP-J also allows one unanswered request.
+- A network drop does not change what is plugged in, so connector state belongs to the process and not to one call.
+
+**Cost.**
+- Two starts at the same moment can both pass the checks (check then act). Fixed at 5.5 and 9.4 with a unique index and a lock.
+- A start repeated after a lost reply gets CONCURRENT_TX instead of ACCEPTED until 5.5.
+- A second driver on a busy connector is not stopped by the server yet.
+- RETRY_LATER on a start is retried forever. A real station gives up after a timeout.
+- Restarting the simulator forgets connector state while the session stays Active.
+- A heartbeat can wait up to 35 s behind a start in the semaphore.
+- We trust the station clock.
+- The data checks live in the Gateway handler, a second entry point would have to repeat them.
+- A start costs five queries (connector, tariff, tag, exists, insert). Fine once per session.
