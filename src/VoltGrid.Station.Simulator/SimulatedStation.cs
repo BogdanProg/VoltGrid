@@ -18,6 +18,7 @@ public class SimulatedStation
     private readonly StationOptions _options;
     private readonly StationLink.StationLinkClient _client;
     private readonly Metadata _headers;
+    private readonly Dictionary<int, ConnectorState> _connectors;
     
     private int _lastMessageId;
     private bool _accepted;
@@ -32,6 +33,9 @@ public class SimulatedStation
         _options = options;
         _client = client;
         _headers = new Metadata { { "station-id", options.StationId } };
+        _connectors = options.ConnectorNumbers.ToDictionary(
+            number => number,
+            number => new ConnectorState(number, InitialMeterWh));
     }
     
     public async Task RunAsync()
@@ -61,9 +65,9 @@ public class SimulatedStation
                             Log($"Already accepted, skipping boot, heartbeat every {_heartbeatIntervalSeconds} s");
                         }
 
-                        foreach (var connectorNumber in _options.ConnectorNumbers)
+                        foreach (var connector in _connectors.Values)
                         {
-                            await ReportStatusAsync(call, connectorNumber, ConnectorSentStatus.Available);
+                            await ReportStatusAsync(call, connector.Number, connector.Status);
                         }
 
                         _reconnectAttempt = 0;
@@ -263,28 +267,32 @@ public class SimulatedStation
             return;
         }
 
-        Log($"Driver tag {_options.DriverIdTag} accepted, cable plugged into connector {_options.DriverConnectorNumber}");
-        var started = await StartTransactionAsync(call, ct);
+        var connector = _connectors[_options.DriverConnectorNumber];
+        Log($"Driver tag {_options.DriverIdTag} accepted, cable plugged into connector {connector.Number}");
+        var started = await StartTransactionAsync(call, connector, ct);
         _driverDone = true;
 
         if (started)
         {
-            await ReportStatusAsync(call, _options.DriverConnectorNumber, ConnectorSentStatus.Charging, ct);
-            Log($"Charging on connector {_options.DriverConnectorNumber}");
+            // State first, report second: if the stream breaks now, the reconnect still reports Charging
+            connector.Status = ConnectorSentStatus.Charging;
+            await ReportStatusAsync(call, connector.Number, connector.Status, ct);
+            Log($"Charging on connector {connector.Number}");
         }
     }
 
     // True when Gateway created the session and the station may supply energy
     private async Task<bool> StartTransactionAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
+        ConnectorState connector,
         CancellationToken ct)
     {
         _pendingStart ??= new StartTransaction
         {
             TransactionId = Guid.NewGuid().ToString(),
-            ConnectorNumber = _options.DriverConnectorNumber,
+            ConnectorNumber = connector.Number,
             IdTag = _options.DriverIdTag,
-            MeterStartWh = InitialMeterWh,
+            MeterStartWh = connector.MeterWh,
             StartTime = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
         };
         var transactionId = _pendingStart.TransactionId;
