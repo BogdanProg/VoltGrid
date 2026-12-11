@@ -1,3 +1,4 @@
+using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using VoltGrid.Contracts.Station.V1;
 
@@ -11,6 +12,7 @@ public class SimulatedStation
     private const int StatusRetrySeconds = 15;
     private const int ReconnectBaseDelaySeconds = 1;
     private const int ReconnectMaxDelaySeconds = 60;
+    private const long InitialMeterWh = 1_000_000;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     private readonly StationOptions _options;
@@ -20,6 +22,8 @@ public class SimulatedStation
     private int _lastMessageId;
     private bool _accepted;
     private bool _driverDone;
+    // One start = one payload with one transaction_id, resent unchanged until it gets an answer
+    private StartTransaction? _pendingStart;
     private int _heartbeatIntervalSeconds = MinHeartbeatIntervalSeconds;
     private int _reconnectAttempt;
 
@@ -181,7 +185,8 @@ public class SimulatedStation
     private async Task ReportStatusAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
         int connectorNumber,
-        ConnectorSentStatus status)
+        ConnectorSentStatus status,
+        CancellationToken ct = default)
     {
         var statusMessage = new StationMessage
         {
@@ -194,7 +199,7 @@ public class SimulatedStation
 
         while (true)
         {
-            var reply = await SendAsync(call, statusMessage);
+            var reply = await SendAsync(call, statusMessage, ct);
 
             if (reply.PayloadCase == ServerMessage.PayloadOneofCase.StatusNotificationResponse)
             {
@@ -204,7 +209,7 @@ public class SimulatedStation
             else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.RetryLater)
             {
                 Log($"Connector {connectorNumber}: retry later, waiting {StatusRetrySeconds} s");
-                await Task.Delay(TimeSpan.FromSeconds(StatusRetrySeconds));
+                await Task.Delay(TimeSpan.FromSeconds(StatusRetrySeconds), ct);
             }
             else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
             {
@@ -249,20 +254,75 @@ public class SimulatedStation
         await Task.Delay(TimeSpan.FromSeconds(_options.DriverDelaySeconds), ct);
 
         var status = await AuthorizeAsync(call, _options.DriverIdTag, ct);
-        switch (status)
+        if (status != AuthorizationStatus.Accepted)
         {
-            case AuthorizationStatus.Accepted:
-                Log($"Driver tag {_options.DriverIdTag} accepted");
-                break;
-            case null:
-                Log("Gateway asked to retry later, driver walks away");
-                break;
-            default:
-                Log($"Driver tag {_options.DriverIdTag} refused: {status}, driver walks away");
-                break;
+            Log(status is null
+                ? "Gateway asked to retry later, driver walks away"
+                : $"Driver tag {_options.DriverIdTag} refused: {status}, driver walks away");
+            _driverDone = true;
+            return;
         }
-        
+
+        Log($"Driver tag {_options.DriverIdTag} accepted, cable plugged into connector {_options.DriverConnectorNumber}");
+        var started = await StartTransactionAsync(call, ct);
         _driverDone = true;
+
+        if (started)
+        {
+            await ReportStatusAsync(call, _options.DriverConnectorNumber, ConnectorSentStatus.Charging, ct);
+            Log($"Charging on connector {_options.DriverConnectorNumber}");
+        }
+    }
+
+    // True when Gateway created the session and the station may supply energy
+    private async Task<bool> StartTransactionAsync(
+        AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
+        CancellationToken ct)
+    {
+        _pendingStart ??= new StartTransaction
+        {
+            TransactionId = Guid.NewGuid().ToString(),
+            ConnectorNumber = _options.DriverConnectorNumber,
+            IdTag = _options.DriverIdTag,
+            MeterStartWh = InitialMeterWh,
+            StartTime = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
+        };
+        var transactionId = _pendingStart.TransactionId;
+        var startMessage = new StationMessage { StartTransaction = _pendingStart };
+
+        while (true)
+        {
+            var reply = await SendAsync(call, startMessage, ct);
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.StartTransactionResponse
+                && reply.StartTransactionResponse.Status != AuthorizationStatus.Unspecified)
+            {
+                _pendingStart = null;
+                Log($"Transaction {transactionId}: {reply.StartTransactionResponse.Status}");
+                return reply.StartTransactionResponse.Status == AuthorizationStatus.Accepted;
+            }
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.RetryLater)
+            {
+                Log($"Transaction {transactionId}: retry later, resending in {StatusRetrySeconds} s");
+                await Task.Delay(TimeSpan.FromSeconds(StatusRetrySeconds), ct);
+                continue;
+            }
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.InvalidRequest)
+            {
+                _pendingStart = null;
+                Log($"Transaction {transactionId}: invalid request, check the simulator settings against DevDataSeeder");
+                return false;
+            }
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
+            {
+                throw new StationNotAcceptedException($"StartTransaction {reply.MessageId} not accepted");
+            }
+
+            throw new InvalidOperationException($"Unexpected reply to start transaction: {reply}");
+        }
     }
     
     private async Task RunFlowsAsync(AsyncDuplexStreamingCall<StationMessage, ServerMessage> call)

@@ -7,4 +7,5 @@ public record StationOptions(
     string FirmwareVersion,
     IReadOnlyList<int> ConnectorNumbers,
     string DriverIdTag,
-    int DriverDelaySeconds);
+    int DriverDelaySeconds,
+    int DriverConnectorNumber);

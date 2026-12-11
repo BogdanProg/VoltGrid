@@ -11,7 +11,8 @@ var options = new StationOptions(
     FirmwareVersion: "1.0.5",
     ConnectorNumbers: [1, 2],
     DriverIdTag: args.Length > 0 ? args[0] : "01A1B2C3D4",
-    DriverDelaySeconds: 30);
+    DriverDelaySeconds: 30,
+    DriverConnectorNumber: 1);
 
 using var channel = GrpcChannel.ForAddress(GatewayAddress);
 var client = new StationLink.StationLinkClient(channel);
