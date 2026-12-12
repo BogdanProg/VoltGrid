@@ -27,7 +27,7 @@ public class ChargingSession
         DateTimeOffset at) => new()
     {   
         Id = Guid.CreateVersion7(),
-        StartTime = at.ToUniversalTime(),
+        StartTime = ToStoredPrecision(at),
         Status = ChargingSessionStatus.Active,
         StationId = stationId,
         ConnectorNumber = connectorNumber,
@@ -38,12 +38,31 @@ public class ChargingSession
         MeterStartWh = meterStartWh
     };
 
-    public void Finish( decimal meterStopWh, DateTimeOffset at)
+    public FinishOutcome Finish(decimal meterStopWh, DateTimeOffset at)
     {
+        var endTime = ToStoredPrecision(at);
+
+        if (Status == ChargingSessionStatus.Completed)
+        {
+            return MeterStopWh == meterStopWh && EndTime == endTime
+                ? FinishOutcome.AlreadyFinished
+                : FinishOutcome.ConflictingStop;
+        }
+
         if (Status != ChargingSessionStatus.Active)
-            throw new InvalidOperationException("Cannot finish a charging session when it is inactive.");
-        MeterStopWh = meterStopWh; 
-        EndTime = at.ToUniversalTime();
+            throw new InvalidOperationException($"Cannot finish a charging session in status {Status}.");
+
+        MeterStopWh = meterStopWh;
+        EndTime = endTime;
         Status = ChargingSessionStatus.Completed;
+        return FinishOutcome.Finished;
+    }
+
+// Postgres keeps microseconds, .NET ticks are 100 ns: without trimming, a stop resent
+// with the same time would not equal the value read back from the database
+    private static DateTimeOffset ToStoredPrecision(DateTimeOffset at)
+    {
+        var utc = at.ToUniversalTime();
+        return utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerMicrosecond));
     }
 }
