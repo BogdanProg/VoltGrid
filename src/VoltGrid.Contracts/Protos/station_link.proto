@@ -18,6 +18,9 @@ message StationMessage{
     StatusNotification status_notification = 4;
     Authorize authorize = 5;
     StartTransaction start_transaction = 6;
+    MeterValues meter_values = 7;
+    StopTransaction stop_transaction = 8;
+ 
   }
 }
 
@@ -30,6 +33,8 @@ message ServerMessage{
     StatusNotificationResponse status_notification_response = 5;
     AuthorizeResponse authorize_response = 6;
     StartTransactionResponse start_transaction_response = 7;
+    MeterValuesResponse meter_values_response = 8;
+    StopTransactionResponse stop_transaction_response = 9;
   }
 }
 
@@ -137,3 +142,24 @@ message StartTransaction {
 message StartTransactionResponse {
   AuthorizationStatus status = 1;
 }
+
+message MeterValues {
+  string transaction_id = 1;
+  // Cumulative register in Wh, the same one as StartTransaction.meter_start_wh, not a delta.
+  optional int64 meter_wh = 2;
+  // When the meter showed this value, by the station clock.
+  google.protobuf.Timestamp timestamp = 3;
+}
+
+message MeterValuesResponse {}
+
+// Charging has already stopped at the station: a fact to record, not a request.
+message StopTransaction {
+  string transaction_id = 1;
+  optional int64 meter_stop_wh = 2;
+  google.protobuf.Timestamp stop_time = 3;
+}
+
+// The stop is recorded, the station may drop it from its queue.
+// Also sent for an unknown transaction: resending would not change anything.
+message StopTransactionResponse {}
