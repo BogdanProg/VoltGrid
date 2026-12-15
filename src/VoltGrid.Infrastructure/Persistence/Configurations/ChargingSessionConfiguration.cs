@@ -33,5 +33,6 @@ public class ChargingSessionConfiguration: IEntityTypeConfiguration<ChargingSess
             .WithMany()
             .HasForeignKey(s => s.RfidTagId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(s => new { s.StationId, s.TransactionId });
     }
 }
