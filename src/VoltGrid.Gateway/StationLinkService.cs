@@ -12,6 +12,8 @@ public class StationLinkService : StationLink.StationLinkBase
     private readonly StatusNotificationHandler _status;
     private readonly AuthorizeHandler _authorize;
     private readonly StartTransactionHandler _startTransaction;
+    private readonly MeterValuesHandler _meterValues;
+    private readonly StopTransactionHandler _stopTransaction;
 
     public StationLinkService(
         ILogger<StationLinkService> logger,
@@ -19,7 +21,9 @@ public class StationLinkService : StationLink.StationLinkBase
         HeartbeatHandler heartbeat,
         StatusNotificationHandler status,
         AuthorizeHandler authorize,
-        StartTransactionHandler startTransaction)
+        StartTransactionHandler startTransaction,
+        MeterValuesHandler meterValues,
+        StopTransactionHandler stopTransaction)
     {
         _logger = logger;
         _boot = boot;
@@ -27,6 +31,8 @@ public class StationLinkService : StationLink.StationLinkBase
         _status = status;
         _authorize = authorize;
         _startTransaction = startTransaction;
+        _meterValues = meterValues;
+        _stopTransaction = stopTransaction;
     }
 
     public override async Task Connect(
@@ -58,6 +64,8 @@ public class StationLinkService : StationLink.StationLinkBase
                     StationMessage.PayloadOneofCase.StatusNotification => await _status.HandleAsync(state, message.StatusNotification, context.CancellationToken),
                     StationMessage.PayloadOneofCase.Authorize => await _authorize.HandleAsync(state, message.Authorize, context.CancellationToken),
                     StationMessage.PayloadOneofCase.StartTransaction => await _startTransaction.HandleAsync(state, message.StartTransaction, context.CancellationToken),
+                    StationMessage.PayloadOneofCase.MeterValues => await _meterValues.HandleAsync(state, message.MeterValues, context.CancellationToken),
+                    StationMessage.PayloadOneofCase.StopTransaction => await _stopTransaction.HandleAsync(state, message.StopTransaction, context.CancellationToken),
                     _ => null
                 };
 

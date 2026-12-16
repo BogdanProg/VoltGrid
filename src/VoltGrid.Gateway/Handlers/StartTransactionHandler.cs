@@ -5,9 +5,6 @@ namespace VoltGrid.Gateway.Handlers;
 
 public class StartTransactionHandler
 {
-    private const int MaxTransactionIdLength = 36; // HasMaxLength(36) in ChargingSessionConfiguration
-    private const long MaxMeterWh = 999_999_999_999; // numeric(15,3) holds 12 integer digits
-
     private readonly ILogger<StartTransactionHandler> _logger;
     private readonly StationAdmission _admission;
     private readonly StartTransactionService _sessions;
@@ -70,9 +67,9 @@ public class StartTransactionHandler
     // Values the database would reject: refused honestly instead of a database error read as "database down"
     private static string? FindInvalidField(StartTransaction start)
     {
-        if (string.IsNullOrWhiteSpace(start.TransactionId) || start.TransactionId.Length > MaxTransactionIdLength)
-            return "transaction_id";
-        if (!start.HasMeterStartWh || start.MeterStartWh is < 0 or > MaxMeterWh)
+        if (!MessageLimits.IsValidTransactionId(start.TransactionId))
+        return "transaction_id";
+        if (!start.HasMeterStartWh || !MessageLimits.IsValidMeter(start.MeterStartWh))
             return "meter_start_wh";
         if (start.StartTime is null)
             return "start_time";
