@@ -17,26 +17,40 @@ public class ChargingSession
     public decimal? MeterStopWh { get; private set; }
     public ChargingSessionStatus Status { get; private set; }
 
+    public int Version { get; private set; }
+
+    private readonly List<SessionEvent> _newEvents = [];
+    public IReadOnlyList<SessionEvent> NewEvents => _newEvents;
+    
     public static ChargingSession Start(string stationId,
         int connectorNumber,
-        string transactionId, 
-        string rfidTagId, 
+        string transactionId,
+        string rfidTagId,
         Guid tariffId,
         decimal pricePerKwh,
         decimal meterStartWh,
-        DateTimeOffset at) => new()
-    {   
-        Id = Guid.CreateVersion7(),
-        StartTime = ToStoredPrecision(at),
-        Status = ChargingSessionStatus.Active,
-        StationId = stationId,
-        ConnectorNumber = connectorNumber,
-        TransactionId = transactionId,
-        RfidTagId = rfidTagId,
-        TariffId = tariffId,
-        PricePerKwh = pricePerKwh,
-        MeterStartWh = meterStartWh
-    };
+        DateTimeOffset at)
+    {
+        var session = new ChargingSession
+        {
+            Id = Guid.CreateVersion7(),
+            StartTime = ToStoredPrecision(at),
+            Status = ChargingSessionStatus.Active,
+            StationId = stationId,
+            ConnectorNumber = connectorNumber,
+            TransactionId = transactionId,
+            RfidTagId = rfidTagId,
+            TariffId = tariffId,
+            PricePerKwh = pricePerKwh,
+            MeterStartWh = meterStartWh
+        };
+
+        session.Raise(new SessionStarted(
+            session.Id, stationId, connectorNumber, transactionId, rfidTagId,
+            tariffId, pricePerKwh, meterStartWh, session.StartTime));
+
+        return session;
+    }
 
     public FinishOutcome Finish(decimal meterStopWh, DateTimeOffset at)
     {
@@ -44,9 +58,11 @@ public class ChargingSession
 
         if (Status == ChargingSessionStatus.Completed)
         {
-            return MeterStopWh == meterStopWh && EndTime == endTime
-                ? FinishOutcome.AlreadyFinished
-                : FinishOutcome.ConflictingStop;
+            if (MeterStopWh == meterStopWh && EndTime == endTime)
+                return FinishOutcome.AlreadyFinished;
+
+            Raise(new ConflictingStopReceived(meterStopWh, endTime));
+            return FinishOutcome.ConflictingStop;
         }
 
         if (Status != ChargingSessionStatus.Active)
@@ -55,6 +71,7 @@ public class ChargingSession
         MeterStopWh = meterStopWh;
         EndTime = endTime;
         Status = ChargingSessionStatus.Completed;
+        Raise(new SessionStopped(meterStopWh, endTime));
         return FinishOutcome.Finished;
     }
 
@@ -64,5 +81,11 @@ public class ChargingSession
     {
         var utc = at.ToUniversalTime();
         return utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerMicrosecond));
+    }
+    
+    private void Raise(SessionEvent sessionEvent)
+    {
+        _newEvents.Add(sessionEvent);
+        Version++;
     }
 }

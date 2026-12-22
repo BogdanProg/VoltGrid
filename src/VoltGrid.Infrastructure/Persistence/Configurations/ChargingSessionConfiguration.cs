@@ -33,6 +33,8 @@ public class ChargingSessionConfiguration: IEntityTypeConfiguration<ChargingSess
             .WithMany()
             .HasForeignKey(s => s.RfidTagId)
             .OnDelete(DeleteBehavior.Restrict);
+        // Without this EF would treat the events as a related table
+        builder.Ignore(c => c.NewEvents);
         builder.HasIndex(s => new { s.StationId, s.TransactionId });
     }
 }
