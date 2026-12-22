@@ -211,6 +211,31 @@ namespace VoltGrid.Infrastructure.Persistence.Migrations
                     b.ToTable("Tariffs");
                 });
 
+            modelBuilder.Entity("VoltGrid.Infrastructure.Persistence.StoredSessionEvent", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("SessionId", "Version");
+
+                    b.ToTable("SessionEvents");
+                });
+
             modelBuilder.Entity("VoltGrid.Domain.ChargingSession", b =>
                 {
                     b.HasOne("VoltGrid.Domain.RfidTag", null)
