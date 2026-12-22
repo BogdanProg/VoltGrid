@@ -194,3 +194,30 @@ Cost.
 - The same transaction_id twice for one station makes the lookup throw until the unique index at 5.5. Today this only happens when an id is reused in manual tests.
 - No stop reason for disputes yet.
 - The simulator drops readings while offline, a real station queues them. RETRY_LATER on a stop is retried forever.
+
+## 13. Session events: what counts as an event and how it is stored
+Stage 5.1, 2026-12-22
+
+Events. A charging session has four events. SessionStarted carries everything fixed at the start, including the price. MeterRecorded carries one meter reading. SessionStopped carries the final meter and time. ConflictingStopReceived carries a later stop with different values. Events are immutable records in Domain and all inherit from SessionEvent.
+
+A stop repeated with the same values is not an event. The station still gets its reply. A heartbeat is not an event either, it is about the station and not about the session.
+
+Storage. All events live in one table, SessionEvents, and rows are only added. The columns are SessionId, Version, EventType, Payload (jsonb) and RecordedAt. The primary key is (SessionId, Version). Version is the number of the event within its session. The row class StoredSessionEvent lives in Infrastructure, Domain knows nothing about JSON or versions.
+
+This changes decision 12. Meter readings will be stored as events and not only logged.
+
+Why.
+- An event is a fact needed to compute the money or to settle a dispute. Anything else stays out.
+- A conflicting stop is only in the log today. If the log is gone, there is nothing to show the driver.
+- A counter reset in the middle of a session cannot be computed from the start and stop meters. Stage 6.1 comes before Kafka, so the readings are needed earlier.
+- A reading is stored as the station sent it, not as a difference. A difference can always be computed again, a wrong one cannot be repaired.
+- The price is in the event because a replay must not depend on the tariff table.
+- Order comes from Version and not from time, because a station clock can jump.
+- RecordedAt is our time and the payload has the station time. A stop that arrives an hour late shows both.
+- The primary key lets the database refuse two events with the same version. Optimistic concurrency at 5.2 is built on it.
+- There is no foreign key to ChargingSessions. The events become the source of truth and must not depend on the old table.
+
+Cost.
+- A reading every 10 s is about 360 events per hour of charging. Snapshots come at 5.4.
+- Events cannot be searched by status. The check for an active session of a tag still needs a normal table.
+- Old events stay in the table forever, so every later version of the code must be able to read them.

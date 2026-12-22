@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-4.3 is done. Next is stage 5, the session moves to event sourcing. It starts with 5.1: the theory, the list of session events and the event store table.
+5.1 is done. The session events and the event store table exist, but nothing writes to the table yet. Next is 5.2: saving events, the session version and optimistic concurrency.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -12,6 +12,7 @@
 - [x] 4.1 Authorize, admission in one place (decision 10)
 - [x] 4.2 StartTransaction creates a session, the simulator drives the whole start (decision 11)
 - [x] 4.3 MeterValues and StopTransaction, a full session from start to stop, sessions still in a plain table (decision 12)
+- [x] 5.1 Event sourcing: list of session events, SessionEvents table (decision 13)
 
 ## Where things are
 
@@ -34,6 +35,11 @@ Application and Infrastructure
 - StartTransactionService checks connector, tariff, tag and an active session for the tag, in that order. Then ChargingSession.Start and save.
 - StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves only when the session was really finished.
 - Ports live in Application, repositories in Infrastructure. Every call gets a short-lived DbContext from the factory, so UpdateAsync saves a detached session with Update.
+
+Event store
+- Events are records in Domain/SessionEvents.cs: SessionStarted, MeterRecorded, SessionStopped, ConflictingStopReceived.
+- StoredSessionEvent is the table row and lives in Infrastructure. The key is (SessionId, Version).
+- The services still use only ChargingSessions.
 
 Contract
 - Station sends boot_notification 2, heartbeat 3, status_notification 4, authorize 5, start_transaction 6, meter_values 7, stop_transaction 8.
@@ -87,7 +93,7 @@ docker compose up -d --wait postgres
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
 ## Next
-Stage 5 in a new chat. 5.1 is the theory of event sourcing, the list of session events and the event store table. The plain session table stays until the events replace it, so both versions can be compared on our own code.
+5.2 in a new chat. Turn events into rows and back, write them with the next version and handle the case when another writer took that version first. The plain session table stays until the events replace it, so both versions can be compared on our own code.
 
 ## Technical debt
 Repo and build
@@ -117,7 +123,7 @@ By stage
 - 5.5: a start repeated after a lost reply gets CONCURRENT_TX instead of ACCEPTED. Fix with transaction_id idempotency
 - 5.5: unique index on (StationId, TransactionId). Until then a reused transaction_id makes the stop lookup throw
 - 5.5 / 9.4: two starts at the same moment can both pass the checks. Partial unique index for one active session per connector and per tag, lock on the connector
-- 6.1: intermediate meter readings are not stored, a reboot in the middle of a session cannot be computed
+- 6.1: meter readings are not written as events yet, a reboot in the middle of a session cannot be computed. Decide what to do with a reading that arrives after the stop
 - 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and they only have the start meter
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
 - 9.3: move the simulator transport (SendAsync, lock, message ids) into its own class together with the read loop
