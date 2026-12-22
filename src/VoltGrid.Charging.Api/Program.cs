@@ -2,7 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using VoltGrid.Infrastructure.Persistence;
 using VoltGrid.Infrastructure.Persistence.Seeding;
 
-
 var builder = WebApplication.CreateBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("Postgres")
