@@ -1,141 +1,149 @@
 # DECISIONS
 
 ## 1. Station id is a string, not a Guid
-*Stage 1.1 · 2026-09-09*
+Stage 1.1, 2026-09-09
 
-**Decision.** `ChargingStation.Id` is the code printed on the station (`ST-001`), a natural key. The same code is the Redis registry key and the Kafka partition key.
+The id of a station is the code printed on it, for example ST-001. It is a natural key. The same code is used as the Redis registry key and the Kafka partition key.
 
-**Why.** A Guid would need a lookup by that code on every message, only to translate one id into another.
+Why. With a Guid every message would need a lookup by that code, just to turn one id into another.
 
-**Cost.** A replaced station that keeps its code merges two device histories; operators retire a code together with the hardware.
----
-## 2. Connector key is (StationId, Number)
-*Stage 1.1 · 2026-09-09*
+Cost. If a station is replaced and keeps its code, the histories of two devices get merged. Operators retire a code together with the hardware.
 
-**Decision.** A connector is its own aggregate keyed by `(StationId, Number)`. `ChargingStation` has no `Connectors` navigation.
+## 2. A connector is keyed by station and number
+Stage 1.1, 2026-09-09
 
-**Why.** The contended resource is the socket: updates to two connectors of one station must not conflict on the station row. Without the navigation, the wrong access path is not the shortest one. The lock at 9.4 keys on `connector:{stationId}:{number}`.
+A connector is its own aggregate with the key (StationId, Number). ChargingStation has no Connectors navigation.
 
-**Cost.** "Belongs to an existing station" and "number unique within a station" are enforced by the database (foreign key, unique index), not in memory.
----
-## 3. Price is captured at session start
-*Stage 1.1 · 2026-09-09*
+Why. The socket is the thing drivers compete for. Updates to two connectors of one station must not conflict on the station row. Without the navigation the wrong way to reach a connector is no longer the shortest one. The lock at 9.4 will use the key connector:{stationId}:{number}.
 
-**Decision.** `ChargingSession` stores `decimal PricePerKwh` copied at start. `TariffId` is for reporting only; the copy is the source of truth for money.
+Cost. The database makes sure that a connector belongs to an existing station and that its number is unique within the station (foreign key and unique index). Nothing checks it in memory.
 
-**Why.** A tariff change must not change an old invoice. A reference gives today's price, a copy gives the price at the time of the event, like a receipt.
+## 3. The price is copied at session start
+Stage 1.1, 2026-09-09
 
-**Cost.** No time-of-use tariffs: kWh after a price change are billed at the start price.
----
+ChargingSession stores PricePerKwh as a decimal copied when the session starts. TariffId is kept only for reports. Money is calculated from the copy.
+
+Why. Changing a tariff must not change an old invoice. A reference gives today's price, a copy gives the price at the time of charging, like a receipt.
+
+Cost. No time of use tariffs. Energy charged after a price change is billed at the start price.
+
 ## 4. Station identity comes from call metadata
-*Stage 2.2 · 2026-10-20*
+Stage 2.2, 2026-10-20
 
-**Decision.** The station sends `station-id` in gRPC metadata; Gateway reads it before the first message. No header → `Unauthenticated`. Messages carry no station id.
+The station sends station-id in gRPC metadata and Gateway reads it before the first message. Without the header the call ends with Unauthenticated. Messages do not carry a station id.
 
-**Why.** Identity arrives with every connection, a boot only after a power-on: after an LTE drop the station reconnects without booting. A field that is not in the message cannot contradict its stream. OCPP-J puts the id in the WebSocket URL.
+Why. The identity arrives with every connection, a boot only after power on. After an LTE drop the station reconnects without booting. A field that is not in the message cannot contradict its stream. OCPP-J puts the id into the WebSocket URL for the same reason.
 
-**Cost.** The header is an unverified claim (stations are not authenticated; documented limitation).
----
-## 5. Boot admission: the database decides
-*Stage 2.2 · 2026-10-20*
+Cost. The header is a claim nobody verifies. Stations are not authenticated, this is a documented limitation.
 
-**Decision.** Unknown station code → `Rejected`. Serial number differs from the database → `Rejected` + Warning with both values. Model differs → `Accepted` + Warning.
+## 5. At boot the database decides
+Stage 2.2, 2026-10-20
 
-**Why.** Fail closed where money is at stake: a foreign device under an existing code would mix two meter histories into one bill. A rejected station is visible and fixable; a wrong invoice is found a month later. A model typo does not affect metering.
+An unknown station code is Rejected. A serial number that differs from the database is Rejected with a Warning that shows both values. A different model is Accepted with a Warning.
 
-**Cost.** After a hardware replacement the station stays rejected until the operator updates the serial number; then it recovers by itself.
----
+Why. Where money is involved we fail closed. A foreign device under an existing code would mix two meter histories into one bill. A rejected station is visible and easy to fix, a wrong invoice is found a month later. A typo in the model does not affect metering.
+
+Cost. After a hardware replacement the station stays rejected until the operator updates the serial number. Then it recovers by itself.
+
 ## 6. Expected failures keep the stream, bugs end it
-*Stage 2.2 · 2026-10-27*
+Stage 2.2, 2026-10-27
 
-**Decision.** Station disconnect (`IOException`) → one Warning line. Database unavailable (`NpgsqlException`, direct or inner) → Error log and a reply that tells the station to wait (`Pending` for boot; decisions 7 and 10 for other messages); the stream stays. Anything else is not caught: the stream ends and gRPC logs `fail`.
+A station disconnect (IOException) is logged as one Warning line. When the database is unavailable (NpgsqlException, directly or as the inner exception) Gateway logs an Error and replies with something that tells the station to wait. For a boot that is Pending, for other messages see decisions 7, 10, 11 and 12. The stream stays open. Anything else is not caught, the stream ends and gRPC logs fail.
 
-**Why.** The log level follows whose problem it is: a dropped LTE link is routine, a dead database needs a person. `Pending` says "not your fault, retry later" without a reconnect storm. Catching unexpected exceptions would hide bugs.
+Why. The log level follows whose problem it is. A dropped LTE link is routine, a dead database needs a person. Pending tells the station it is not its fault and it should try again later, without a reconnect storm. Catching unexpected exceptions would hide bugs.
 
-**Cost.** A handler bug drops the station until it is fixed. Stations told `Pending` retry together (jitter at 10.3).
----
-## 7. Message admission: the stream's boot decides, otherwise the database
-*Stage 2.3 · 2026-11-04*
+Cost. A bug in a handler keeps the station out until it is fixed. Stations told Pending all retry at the same time (jitter at 10.3).
 
-**Decision.**
-- A boot in this stream decides; without one, `ChargingStation.LastBootStatus` decides. It is stored on every accepted or rejected boot (`Pending` never); a rejected boot changes only the status.
-- Not admitted → `ErrorResponse` `NOT_ACCEPTED` with the same `message_id` + Warning; the stream stays open.
-- Database down: admitted in this stream → Heartbeat gets the time (not recorded), StatusNotification gets `RETRY_LATER`; admission unknown → `NOT_ACCEPTED`.
-- Unknown or `UNSPECIFIED` status → stored as `Unknown` + Warning. Unknown connector → nothing stored, never created + Warning. Both are replied to as received.
+## 7. Message admission: the boot in this stream decides, otherwise the database
+Stage 2.3, 2026-11-04
 
-**Why.** Fail closed (decision 5): a foreign device must not write heartbeats, statuses or meter values. Closing the stream protects nothing and turns an outage into a reconnect storm. A heartbeat is periodic, the next one replaces a lost one; a status is sent once per change, so it must be resent. `Unknown` hides a connector, which is safer than showing it as free. Connectors are never created from station data: they need the operator's tariff.
+If the station booted in this stream, that boot decides. If not, ChargingStation.LastBootStatus decides. It is saved on every accepted or rejected boot, never on Pending. A rejected boot changes only the status.
 
-**Cost.**
-- A device told `Pending` during an outage can reconnect without a boot and pass on a stale `Accepted`.
-- Streams after a reconnect have no boot, so a database outage sends stations through `NOT_ACCEPTED` → boot → `Pending` (seen live in 4.1).
-- Works only if stations behave as in decision 8. Connector 0 (whole station) is not supported.
----
-## 8. Gateway decides; the station waits, retries and fails loudly
-*Stage 3.1 · 2026-11-12*
+A station that is not admitted gets an ErrorResponse NOT_ACCEPTED with the same message_id, and a Warning goes to the log. The stream stays open.
 
-**Decision.**
-- One `SendAsync` per message: next `message_id`, write, wait up to 35 s for the reply with the same id. 35 s is longer than EF `CommandTimeout` (30 s), so a `Pending` caused by a hung database arrives first. A timeout cancels the call.
-- Boot `Pending` / `Rejected` → retry after `max(heartbeat_interval_seconds, 25 s)` with a new id. After `Accepted` → the status of every connector; `RETRY_LATER` → resend after 15 s.
-- Protocol violations (id mismatch, wrong reply type, unknown boot status, `NOT_ACCEPTED` after a boot in the same stream) crash the simulator.
-- No read loop: write one message, read its reply.
+When the database is down, a station admitted in this stream still gets the time for a Heartbeat (the heartbeat is not recorded) and RETRY_LATER for a StatusNotification. If admission cannot be checked, the answer is NOT_ACCEPTED.
 
-**Why.** The server decides and the station executes, as in OCPP. Gateway sets the retry interval, so the operator changes it without touching stations; the 25 s floor stops a tight boot loop if 0 arrives. A crash shows a protocol bug on the first run. A read loop solves nothing while Gateway never sends first.
+An unknown or UNSPECIFIED connector status is stored as Unknown with a Warning. A status for an unknown connector stores nothing and never creates the connector, also with a Warning. Both are answered as received.
 
-**Cost.** Real firmware would log and reconnect instead of crashing. Fixed 15 / 30 s retries meet a recovering database together (jitter at 10.3). A read loop is needed by 9.3 at the latest.
----
+Why. We fail closed, as in decision 5. A foreign device must not write heartbeats, statuses or meter values. Closing the stream protects nothing and turns an outage into a reconnect storm. A heartbeat is periodic and the next one replaces a lost one. A status is sent once per change, so it has to be sent again. Unknown hides a connector, which is safer than showing it as free. Connectors are never created from station data because they need a tariff set by the operator.
+
+Cost. A device told Pending during an outage can reconnect without a boot and pass on an old Accepted. Streams after a reconnect have no boot, so during a database outage stations go through NOT_ACCEPTED, then a boot, then Pending (seen live in 4.1). This works only if stations behave as in decision 8. Connector 0 (the whole station) is not supported.
+
+## 8. Gateway decides, the station waits, retries and fails loudly
+Stage 3.1, 2026-11-12
+
+Every message goes through one SendAsync. It takes the next message_id, writes the message and waits up to 35 s for a reply with the same id. 35 s is longer than the EF CommandTimeout of 30 s, so a Pending caused by a hung database arrives first. A timeout cancels the call.
+
+After a boot answered with Pending or Rejected the station tries again after the larger of heartbeat_interval_seconds and 25 s, with a new id. After Accepted it sends the status of every connector. RETRY_LATER on a status means sending it again after 15 s.
+
+Protocol violations crash the simulator. These are a reply id that does not match, a wrong reply type, an unknown boot status and NOT_ACCEPTED after a boot in the same stream.
+
+There is no read loop. The station writes one message and reads its reply.
+
+Why. The server decides and the station executes, as in OCPP. Gateway sets the retry interval, so the operator can change it without touching stations. The 25 s floor stops a tight boot loop if 0 arrives. A crash shows a protocol bug on the first run. A read loop solves nothing while Gateway never sends first.
+
+Cost. Real firmware would log and reconnect instead of crashing. Fixed retries of 15 and 30 s meet a recovering database at the same moment (jitter at 10.3). A read loop is needed at 9.3 at the latest.
+
 ## 9. The station reconnects by itself, with backoff and without a boot
-*Stage 3.2 · 2026-11-24*
+Stage 3.2, 2026-11-24
 
-**Decision.**
-- One `GrpcChannel` per process; every reconnect is a new `Connect`. State per process (`lastMessageId`, `accepted`, interval, attempt counter), per call (`bootedInThisCall`) and per message.
-- Reconnect on `IOException` / `HttpIOException` and on `RpcException` `Unavailable`, `Cancelled` (reply timeout), `Unknown`. Exit on `Unauthenticated`. Anything else crashes.
-- Delay: 1 s doubling up to 60 s, equal jitter. The counter resets only when the station fully works again (boot or skipped boot done, statuses accepted).
-- After a reconnect: no boot if accepted in this process; statuses of all connectors, then heartbeats. `NOT_ACCEPTED` in a stream without a boot → boot again in the same stream.
-- `message_id`: a per-process counter, new for every attempt; a correlation id within one stream, never an idempotency key.
+There is one GrpcChannel per process and every reconnect is a new Connect call. Some state lives for the whole process (last message id, accepted, heartbeat interval, attempt counter), some for one call (whether it booted in this call) and some for one message.
 
-**Why.** Only the station can restore the link. A boot means "powered on"; booting on every drop would fake reboots in `LastBootAt`. Statuses are resent because sockets may have changed while offline. Fixed delays bring every station back in the same seconds (thundering herd); backoff with jitter spreads them, as gRPC and OCPP 2.0.1 do. Retries carry new ids and a reboot restarts the counter, so idempotency needs operation keys (`transactionId` at 5.5, `commandId` at 10.1).
+The station reconnects on IOException, HttpIOException and on RpcException with Unavailable, Cancelled (reply timeout) or Unknown. It exits on Unauthenticated. Anything else crashes it.
 
-**Cost.** A dead Gateway is noticed only at the next heartbeat (up to 30 s). A station may return up to 60 s after recovery. Every reconnect resends all statuses. The same `message_id` repeats in logs across restarts (trace ids at 14).
+The delay starts at 1 s and doubles up to 60 s, with equal jitter. The counter resets only when the station fully works again, after the boot or the skipped boot and after its statuses were accepted.
 
-## 10. Tag authorization: the rule on the tag, data through a port, fail closed
-*Stage 4.1 · 2026-12-01*
+After a reconnect there is no boot if the station was accepted in this process. It sends the status of every connector and then heartbeats. NOT_ACCEPTED in a stream without a boot means booting again in the same stream.
 
-**Decision.**
-- Contract: `Authorize { id_tag }` → `AuthorizeResponse { status }`: `UNSPECIFIED` (never sent), `ACCEPTED`, `BLOCKED`, `EXPIRED`, `INVALID`. A refused tag is a business answer; problems of the station stay in `ErrorResponse`. No `expiry_date` or `parent_id_tag`; `ConcurrentTx` comes with sessions.
-- Domain: `RfidTag.CheckAuthorization(now)` → `AuthorizationDecision`: `Blocked` (wins over expired), then `Expired` (`ExpiresAt <= now`; null = no expiry), otherwise `Accepted`.
-- Application: `AuthorizationService` trims and upper-cases the tag; empty or longer than 20 → `Invalid` without a query; unknown → `Invalid`. It reads tags through the port `IRfidTagRepository`, implemented in Infrastructure.
-- Gateway: `AuthorizeHandler` only translates. Not admitted → `NOT_ACCEPTED`; database down after admission → `RETRY_LATER`; an unexpected decision throws (a bug).
-- Admission (decision 7) is written once, in `StationAdmission`, and used by the heartbeat, status and authorize handlers.
+message_id is a counter per process and is new for every attempt. It matches a reply with its message within one stream and is never an idempotency key.
 
-**Why.** The tag rule is needed by Authorize, `StartTransaction` and a remote start, so it lives on the tag. Application cannot reference Infrastructure (a cycle), so it declares a port: calls go outwards, dependencies point inwards, and storage (stage 5) or host (stage 9) can change without touching Application. Normalising makes lookups independent of reader firmware. Without the tag record nobody charges (decisions 5, 7). `UNSPECIFIED = 0` turns a forgotten status into a protocol violation, not an acceptance. With admission in one class, the next change of the rule (9.1) is made once.
+Why. Only the station can restore the link. A boot means the station was powered on, so booting on every drop would fake reboots in LastBootAt. Statuses are sent again because sockets may have changed while offline. Fixed delays bring every station back in the same second (thundering herd). Backoff with jitter spreads them out, as gRPC and OCPP 2.0.1 do. Retries carry new ids and a reboot restarts the counter, so idempotency needs keys of its own (transactionId at 5.5, commandId at 10.1).
 
-**Cost.** During a database outage nobody starts charging (real stations fall back to a local list, OCPP `LocalAuthorizeOffline`). A stream without a boot costs two queries per heartbeat. Rare edge cases changed with the admission move: if the database fails between the check and the write, a heartbeat gets the time and a status gets `RETRY_LATER`. No unit tests until stage 16.
+Cost. A dead Gateway is noticed only at the next heartbeat, up to 30 s later. A station may come back up to 60 s after recovery. Every reconnect sends all statuses again. The same message_id repeats in logs across restarts (trace ids at 14).
+
+## 10. Tag authorization: the rule lives on the tag, data comes through a port, we fail closed
+Stage 4.1, 2026-12-01
+
+Contract. Authorize carries id_tag. AuthorizeResponse carries a status: UNSPECIFIED (never sent), ACCEPTED, BLOCKED, EXPIRED or INVALID. A refused tag is a business answer, problems of the station stay in ErrorResponse. There is no expiry_date and no parent_id_tag. CONCURRENT_TX came later with sessions.
+
+Domain. RfidTag.CheckAuthorization(now) returns Blocked first, so blocked wins over expired. Then Expired, when ExpiresAt is not later than now (no ExpiresAt means no expiry). Otherwise Accepted.
+
+Application. AuthorizationService trims the tag and makes it upper case. An empty tag or one longer than 20 characters is Invalid without a query. An unknown tag is Invalid. Tags are read through the port IRfidTagRepository, which Infrastructure implements.
+
+Gateway. AuthorizeHandler only translates. A station that is not admitted gets NOT_ACCEPTED. If the database goes down after admission the answer is RETRY_LATER. An unexpected decision throws, because it is a bug.
+
+Admission from decision 7 is written once, in StationAdmission. Every handler except the boot uses it.
+
+Why. Authorize, StartTransaction and a remote start all need the tag rule, so it lives on the tag. Application cannot reference Infrastructure because that would be a cycle, so it declares a port. Calls go outwards and dependencies point inwards, so storage (stage 5) or the host (stage 9) can change without touching Application. Normalising the tag makes lookups independent of the reader firmware. Without the tag record nobody charges (decisions 5 and 7). UNSPECIFIED being 0 turns a forgotten status into a protocol violation instead of an acceptance. With admission in one class the next change of the rule (9.1) is made once.
+
+Cost. Nobody can start charging during a database outage. Real stations fall back to a local list (LocalAuthorizeOffline in OCPP). A stream without a boot costs two queries per heartbeat. Moving admission changed rare edge cases. If the database fails between the check and the write, a heartbeat still gets the time and a status gets RETRY_LATER. No unit tests until stage 16.
 
 ## 11. Session start: the station owns the transaction id, checks go in a fixed order
-*Stage 4.2 · 2026-12-11*
+Stage 4.2, 2026-12-11
 
-**Decision.**
-- Contract: StartTransaction carries transaction_id, connector_number, id_tag, meter_start_wh and start_time. The station generates transaction_id (a UUID, up to 36 characters) and sends the same one on every retry of that start. meter_start_wh is an optional int64 in Wh. start_time comes from the station clock.
-- The reply reuses AuthorizationStatus. CONCURRENT_TX is new and only StartTransaction sends it. New error code INVALID_REQUEST: not the driver's fault, sending the same message again will not help.
-- Any answer other than ACCEPTED means no session was created and the station must not supply energy.
-- The Gateway handler checks admission first, then the data the database would reject (empty or too long transaction_id, missing or out of range meter, missing start_time).
-- StartTransactionService checks in this order: connector, tariff, tag, active session for the tag. Unknown connector or inactive tariff gives INVALID_REQUEST. Tag problems and CONCURRENT_TX are answered with a status. Then ChargingSession.Start fixes the tariff and price.
-- The tag is checked again at start. AuthorizationService returns the normalised tag id together with the decision.
-- Simulator: heartbeat and the driver share one stream through a SemaphoreSlim, one request in flight. If one flow fails, the other is cancelled and awaited. The driver comes once per process. RETRY_LATER on Authorize means the driver walks away, on StartTransaction the same start is resent after 15 s. Connector state lives for the whole process and is reported after every reconnect.
+Contract. StartTransaction carries transaction_id, connector_number, id_tag, meter_start_wh and start_time. The station generates transaction_id (a UUID, up to 36 characters) and sends the same one on every retry of that start. meter_start_wh is an optional int64 in Wh. start_time comes from the station clock.
 
-**Why.**
-- A retry has to carry the same key, otherwise Gateway cannot tell it from a new start. OCPP 2.0.1 moved the id to the station for this reason. message_id cannot do it, it changes with every attempt (decision 9).
+The reply reuses AuthorizationStatus. CONCURRENT_TX is new and only StartTransaction sends it. The new error code INVALID_REQUEST means it is not the driver's fault and sending the same message again will not help. Any answer other than ACCEPTED means no session was created and the station must not supply energy.
+
+Gateway. The handler checks admission first, then the data the database would reject. That is an empty or too long transaction_id, a missing or out of range meter and a missing start_time.
+
+Application. StartTransactionService checks the connector, the tariff, the tag and an active session for the tag, in this order. An unknown connector or an inactive tariff gives INVALID_REQUEST. Tag problems and CONCURRENT_TX are answered with a status. Then ChargingSession.Start fixes the tariff and the price. The tag is checked again at start, and AuthorizationService returns the normalised tag id together with the decision.
+
+Simulator. Heartbeat and the driver share one stream through a SemaphoreSlim, so one request is in flight at a time. If one flow fails the other is cancelled and awaited. The driver comes once per process. RETRY_LATER on Authorize means the driver walks away. RETRY_LATER on StartTransaction means the same start is sent again after 15 s. Connector state lives for the whole process and is reported after every reconnect.
+
+Why.
+- A retry has to carry the same key, otherwise Gateway cannot tell it from a new start. OCPP 2.0.1 moved the id to the station for this reason. message_id cannot do it because it changes with every attempt (decision 9).
 - Protobuf has no decimal and double is not used for money. int32 would overflow in about 1.6 years on a 150 kW connector. Without optional a forgotten field arrives as 0 and the bill would cover the whole meter history.
-- The start happened at the station and the message can arrive later after retries, so its clock wins.
-- Error codes differ by what the station has to do: boot again, retry, or give up.
+- The start happened at the station and the message can arrive later after retries, so the station clock wins.
+- Error codes differ by what the station has to do next. Boot again, try again or give up.
 - Things no tag can fix are checked first. The driver gets the answer that tells him what to do next, and the operator sees a broken connector on the first attempt.
 - The station may start without Authorize (local list, firmware bug) and Gateway keeps no state between messages, so the tag is checked again.
-- Charging at a tariff the operator switched off means a wrong invoice found weeks later, same logic as decision 5.
-- A status for an unknown connector is accepted (decision 7) but a start is refused: a status only informs, a start is money.
+- Charging at a tariff the operator switched off means a wrong invoice found weeks later, the same logic as decision 5.
+- A status for an unknown connector is accepted (decision 7) but a start is refused. A status only informs, a start is money.
 - The semaphore solves exactly this problem. A read loop is needed only when Gateway starts sending first (9.3). OCPP-J also allows one unanswered request.
 - A network drop does not change what is plugged in, so connector state belongs to the process and not to one call.
 
-**Cost.**
+Cost.
 - Two starts at the same moment can both pass the checks (check then act). Fixed at 5.5 and 9.4 with a unique index and a lock.
 - A start repeated after a lost reply gets CONCURRENT_TX instead of ACCEPTED until 5.5.
 - A second driver on a busy connector is not stopped by the server yet.
@@ -145,3 +153,44 @@
 - We trust the station clock.
 - The data checks live in the Gateway handler, a second entry point would have to repeat them.
 - A start costs five queries (connector, tariff, tag, exists, insert). Fine once per session.
+
+## 12. Session stop: the stop is a fact, meter values are only logged
+Stage 4.3, 2026-12-22
+
+Contract. MeterValues carries transaction_id, meter_wh and timestamp. StopTransaction carries transaction_id, meter_stop_wh and stop_time. Both meters are optional int64 values from the same cumulative register as meter_start_wh, not deltas. Times come from the station clock. There is no connector number because the session already knows it, the same reasoning as the station id in decision 4. There is no stop reason and no id_tag yet. Both replies are empty.
+
+The stop is a fact, not a request. When it arrives the cable is already out and energy no longer flows. The server can only record it or ask for it again. So the reply has no status. An empty reply means the station may drop the stop from its queue.
+
+Gateway. Both handlers check admission first, then the fields. A missing or invalid field gives INVALID_REQUEST. The station drops the message and the session stays Active. The limits live in MessageLimits and StartTransaction uses them too.
+
+Application. StopTransactionService looks the session up by station and transaction_id. An unknown session still gets the empty reply, and a Warning with all data of the stop goes to the log. A database that is down gives RETRY_LATER and never counts as unknown.
+
+Domain. ChargingSession.Finish returns an outcome instead of throwing on a completed session. Finished means the session was active and is now completed. AlreadyFinished means it was completed with the same meter and time. ConflictingStop means the values differ, and the first values are kept. Gateway logs the first two at Information and a conflict at Warning with both values. Only Finished writes to the database. Times are trimmed to microseconds, so a stop sent again equals the value read back from Postgres.
+
+Infrastructure. A plain index on (StationId, TransactionId) serves the lookup. The session is read by one DbContext and saved by another with Update, which writes every column.
+
+Meter values are checked and logged, nothing is stored. Kafka takes them at 7.2.
+
+Simulator. While energy flows the meter follows the clock at ChargingPowerWatts, also while the link is down. Charging lasts ChargingSeconds with a reading every MeterValuesIntervalSeconds. Then energy stops, the meter freezes and the stop payload is built once. It is sent again unchanged until it gets an answer, also after a reconnect. Connector state keeps the transaction id, so a reconnect resumes the readings. After the answer the connector reports Available.
+
+Why.
+- In OCPP the central system cannot prevent a transaction from stopping, and stations keep stops in a queue while offline. Stops arrive late, twice, or for sessions the server does not know. Refusing a fact changes nothing at the station.
+- INVALID_REQUEST would also make the station drop a valid stop, only without any record. For an unknown session we acknowledge the stop and keep the record in the log.
+- Could not check is not the same as does not exist. If an outage counted as unknown, every stop would be acknowledged and dropped while the sessions stay Active forever.
+- A message without a meter is not a fact. Acknowledging it would mean inventing the meter. 0 looks like a counter reset and the start meter means free charging.
+- The lookup by station and transaction_id means one station can never close the session of another.
+- A stop repeated after a lost reply is normal. Before this decision Finish threw on a completed session, the stream ended and the station sent the same stop again after every reconnect (a poison message).
+- Keeping the first values means an invoice does not change after it was issued, the same logic as decision 3. A person decides from the Warning which value is right.
+- A table of readings would be replaced by Kafka and Telemetry.Fn at stages 7 and 8. A last reading on the session would be rewritten at stage 5. Nothing at 4.3 breaks without them.
+- Without optional a forgotten meter arrives as 0 and looks like a counter reset. A real 0 is possible on a new meter, so a magic value does not work.
+- A real station keeps charging while offline, so the simulator meter follows time and not messages.
+
+Cost.
+- Between start and stop the database does not know how much energy was delivered.
+- A reboot in the middle of a session cannot be computed from the start and stop meters alone. Stage 6.1 has to decide where intermediate readings live.
+- A session whose stop never comes stays Active with only its start meter (8.4).
+- A stop for an unknown session lives only in the log. No alert until 14.
+- Update writes every column of a session read by another DbContext, so a change made in between is lost (lost update). Optimistic concurrency at 5.2.
+- The same transaction_id twice for one station makes the lookup throw until the unique index at 5.5. Today this only happens when an id is reused in manual tests.
+- No stop reason for disputes yet.
+- The simulator drops readings while offline, a real station queues them. RETRY_LATER on a stop is retried forever.

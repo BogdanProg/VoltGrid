@@ -19,10 +19,12 @@ public class SimulatedStation
     private readonly StationLink.StationLinkClient _client;
     private readonly Metadata _headers;
     private readonly Dictionary<int, ConnectorState> _connectors;
-    
+
     private int _lastMessageId;
     private bool _accepted;
+
     private bool _driverDone;
+
     // One start = one payload with one transaction_id, resent unchanged until it gets an answer
     private StartTransaction? _pendingStart;
     private int _heartbeatIntervalSeconds = MinHeartbeatIntervalSeconds;
@@ -37,7 +39,7 @@ public class SimulatedStation
             number => number,
             number => new ConnectorState(number, InitialMeterWh));
     }
-    
+
     public async Task RunAsync()
     {
         while (true)
@@ -55,7 +57,8 @@ public class SimulatedStation
                         if (!_accepted)
                         {
                             var bootResponse = await BootAsync(call);
-                            _heartbeatIntervalSeconds = Math.Max(bootResponse.HeartbeatIntervalSeconds, MinHeartbeatIntervalSeconds);
+                            _heartbeatIntervalSeconds = Math.Max(bootResponse.HeartbeatIntervalSeconds,
+                                MinHeartbeatIntervalSeconds);
                             _accepted = true;
                             bootedInThisCall = true;
                             Log($"Station accepted, heartbeat every {_heartbeatIntervalSeconds} s");
@@ -84,7 +87,8 @@ public class SimulatedStation
             {
                 Log($"Connection lost: {ex.GetType().Name}: {ex.Message}");
             }
-            catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.Cancelled or StatusCode.Unknown)
+            catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.Cancelled
+                                              or StatusCode.Unknown)
             {
                 Log($"Call failed: {ex.StatusCode}, {ex.Status.Detail}");
             }
@@ -101,7 +105,8 @@ public class SimulatedStation
         }
     }
 
-    private void Log(string message) => Console.WriteLine($"{DateTime.UtcNow:HH:mm:ss} {_options.StationId} : {message}");
+    private void Log(string message) =>
+        Console.WriteLine($"{DateTime.UtcNow:HH:mm:ss} {_options.StationId} : {message}");
 
     private static TimeSpan ReconnectDelay(int attempt)
     {
@@ -112,7 +117,7 @@ public class SimulatedStation
 
     private async Task<ServerMessage> SendAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
-        StationMessage message, CancellationToken ct =  default)
+        StationMessage message, CancellationToken ct = default)
     {
         await _sendLock.WaitAsync(ct);
         try
@@ -121,25 +126,27 @@ public class SimulatedStation
             message.MessageId = messageId.ToString();
             await call.RequestStream.WriteAsync(message);
             Log($"Sent message {messageId}: {message.PayloadCase}");
-            
+
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(ReplyTimeoutSeconds));
             var hasReply = await call.ResponseStream.MoveNext(timeout.Token);
             if (!hasReply)
             {
-                throw new RpcException(new Status(StatusCode.Unavailable, $"Gateway closed the stream without replying to message {messageId}"));
+                throw new RpcException(new Status(StatusCode.Unavailable,
+                    $"Gateway closed the stream without replying to message {messageId}"));
             }
 
             var reply = call.ResponseStream.Current;
             if (reply.MessageId != message.MessageId)
             {
-                throw new InvalidOperationException($"Reply id {reply.MessageId} does not match message id {message.MessageId}");
+                throw new InvalidOperationException(
+                    $"Reply id {reply.MessageId} does not match message id {message.MessageId}");
             }
 
             return reply;
         }
         finally
         {
-           _sendLock.Release();
+            _sendLock.Release();
         }
     }
 
@@ -210,18 +217,21 @@ public class SimulatedStation
                 Log($"Connector {connectorNumber}: status {status} accepted");
                 return;
             }
-            else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.RetryLater)
+            else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error &&
+                     reply.Error.Code == ErrorCode.RetryLater)
             {
                 Log($"Connector {connectorNumber}: retry later, waiting {StatusRetrySeconds} s");
                 await Task.Delay(TimeSpan.FromSeconds(StatusRetrySeconds), ct);
             }
-            else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
+            else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error &&
+                     reply.Error.Code == ErrorCode.NotAccepted)
             {
                 throw new StationNotAcceptedException($"Status of connector {connectorNumber} not accepted");
             }
             else
             {
-                throw new InvalidOperationException($"Unexpected reply to status of connector {connectorNumber}: {reply}");
+                throw new InvalidOperationException(
+                    $"Unexpected reply to status of connector {connectorNumber}: {reply}");
             }
         }
     }
@@ -239,9 +249,11 @@ public class SimulatedStation
 
             if (reply.PayloadCase == ServerMessage.PayloadOneofCase.HeartbeatResponse)
             {
-                Log($"Heartbeat accepted, server time {reply.HeartbeatResponse.CurrentTime.ToDateTimeOffset():HH:mm:ss}");
+                Log(
+                    $"Heartbeat accepted, server time {reply.HeartbeatResponse.CurrentTime.ToDateTimeOffset():HH:mm:ss}");
             }
-            else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
+            else if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error &&
+                     reply.Error.Code == ErrorCode.NotAccepted)
             {
                 throw new StationNotAcceptedException($"Heartbeat {reply.MessageId} not accepted");
             }
@@ -251,6 +263,7 @@ public class SimulatedStation
             }
         }
     }
+
     private async Task DriverFlowAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
         CancellationToken ct)
@@ -282,7 +295,7 @@ public class SimulatedStation
         }
     }
 
-    // True when Gateway created the session and the station may supply energy
+    // The transaction id when Gateway created the session and the station may supply energy
     private async Task<string?> StartTransactionAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
         ConnectorState connector,
@@ -318,11 +331,12 @@ public class SimulatedStation
                 continue;
             }
 
-            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.InvalidRequest)
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error &&
+                reply.Error.Code == ErrorCode.InvalidRequest)
             {
                 _pendingStart = null;
-                Log($"Transaction {transactionId}: invalid request, check the simulator settings against DevDataSeeder");
-                //in the INVALID_REQUEST branch
+                Log(
+                    $"Transaction {transactionId}: invalid request, check the simulator settings against DevDataSeeder");
                 return null;
             }
 
@@ -334,7 +348,7 @@ public class SimulatedStation
             throw new InvalidOperationException($"Unexpected reply to start transaction: {reply}");
         }
     }
-    
+
     private async Task RunFlowsAsync(AsyncDuplexStreamingCall<StationMessage, ServerMessage> call)
     {
         using var stop = new CancellationTokenSource();
@@ -344,6 +358,7 @@ public class SimulatedStation
         {
             flows.Add(DriverFlowAsync(call, stop.Token));
         }
+
         foreach (var connector in _connectors.Values.Where(c => c.TransactionId is not null))
         {
             flows.Add(ChargingFlowAsync(call, connector, stop.Token));
@@ -374,7 +389,7 @@ public class SimulatedStation
             }
         }
     }
-    
+
     private async Task<AuthorizationStatus?> AuthorizeAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
         string idTag,
@@ -401,10 +416,11 @@ public class SimulatedStation
         {
             throw new StationNotAcceptedException($"Authorize {reply.MessageId} not accepted");
         }
-        
+
         throw new InvalidOperationException($"Unexpected reply to authorize: {reply}");
     }
-        private async Task ChargingFlowAsync(
+
+    private async Task ChargingFlowAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
         ConnectorState connector,
         CancellationToken ct)
@@ -488,7 +504,8 @@ public class SimulatedStation
                 continue;
             }
 
-            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.InvalidRequest)
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error &&
+                reply.Error.Code == ErrorCode.InvalidRequest)
             {
                 Log($"Stop of {connector.TransactionId}: invalid request, dropped");
                 return;

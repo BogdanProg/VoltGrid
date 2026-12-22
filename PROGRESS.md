@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-4.2 is done. Next is 4.3: MeterValues and StopTransaction, sessions still in a plain table.
+4.3 is done. Next is stage 5, the session moves to event sourcing. It starts with 5.1: the theory, the list of session events and the event store table.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -11,29 +11,33 @@
 - [x] 4.0 Refactoring: SimulatedStation class, Gateway split into transport and one handler per message
 - [x] 4.1 Authorize, admission in one place (decision 10)
 - [x] 4.2 StartTransaction creates a session, the simulator drives the whole start (decision 11)
+- [x] 4.3 MeterValues and StopTransaction, a full session from start to stop, sessions still in a plain table (decision 12)
 
 ## Where things are
 
 Simulator
 - One station, ST-001. Its settings must match DevDataSeeder.
 - Two flows share one stream: heartbeat and the driver. SemaphoreSlim keeps one request in flight. When one flow fails, the other one is cancelled and awaited before the reconnect.
-- The driver comes once per process, 30 s after start. Tag is the first argument, default 01A1B2C3D4. Flow: Authorize, StartTransaction on connector 1, status Charging.
-- A start keeps the same payload and transaction_id until it gets an answer, also after RETRY_LATER or a reconnect.
-- Connector state (status, meter) lives for the whole process, so a reconnect reports the real status. Restarting the simulator forgets it.
+- The driver comes once per process, 30 s after start. Tag is the first argument, default 01A1B2C3D4. Flow: Authorize, StartTransaction on connector 1, status Charging, a meter reading every 10 s for 60 s at 11 kW, StopTransaction, status Available.
+- The meter follows the clock while energy flows, also while the link is down.
+- A start and a stop each keep the same payload until they get an answer, also after RETRY_LATER or a reconnect.
+- Connector state (status, meter, transaction id, pending stop) lives for the whole process. A reconnect reports the real status and resumes the readings. Restarting the simulator forgets it.
 
 Gateway
 - StationLinkService is transport only. Each message type has its own handler in Handlers/.
 - New message: handler, AddSingleton in Program.cs, field and constructor parameter in StationLinkService, one switch line.
-- StartTransactionHandler checks admission, then the message data (transaction_id, meter_start_wh, start_time), then calls the service.
+- Start, meter and stop handlers check admission, then the message data with MessageLimits, then do their work.
+- MeterValuesHandler only logs the reading. StopTransactionHandler answers every valid stop with an empty reply and picks the log level from the outcome.
 
 Application and Infrastructure
 - AuthorizationService returns the decision together with the normalised tag id.
 - StartTransactionService checks connector, tariff, tag and an active session for the tag, in that order. Then ChargingSession.Start and save.
-- Ports live in Application, repositories in Infrastructure. Every call gets a short-lived DbContext from the factory.
+- StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves only when the session was really finished.
+- Ports live in Application, repositories in Infrastructure. Every call gets a short-lived DbContext from the factory, so UpdateAsync saves a detached session with Update.
 
 Contract
-- Station sends boot_notification 2, heartbeat 3, status_notification 4, authorize 5, start_transaction 6.
-- Server sends boot_notification_response 2, error 3, heartbeat_response 4, status_notification_response 5, authorize_response 6, start_transaction_response 7.
+- Station sends boot_notification 2, heartbeat 3, status_notification 4, authorize 5, start_transaction 6, meter_values 7, stop_transaction 8.
+- Server sends boot_notification_response 2, error 3, heartbeat_response 4, status_notification_response 5, authorize_response 6, start_transaction_response 7, meter_values_response 8, stop_transaction_response 9.
 - Error codes: NOT_ACCEPTED, RETRY_LATER, INVALID_REQUEST.
 
 Seed data
@@ -41,7 +45,7 @@ Seed data
 - Tags: 01A1B2C3D4 valid, 02A1B2C3D4 blocked, 03A1B2C3D4 expired.
 
 ## Manual check
-Run from the repo root. Use ST-002 so the simulator keeps ST-001.
+Run from the repo root. Use ST-002 so the simulator keeps ST-001. A transactionId can be used only once, so clean the sessions or take a new id before a new run.
 
 ```
 vg() {
@@ -51,13 +55,27 @@ vg() {
 
 vg ST-002 <<'EOF'
 {"messageId": "1", "bootNotification": {"model": "Pro", "serialNumber": "456", "firmwareVersion": "1.0.5"}}
-{"messageId": "2", "startTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000001", "connectorNumber": 1, "idTag": "01A1B2C3D4", "meterStartWh": "1000", "startTime": "2026-12-09T20:00:00Z"}}
+{"messageId": "2", "startTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "connectorNumber": 1, "idTag": "01A1B2C3D4", "meterStartWh": "1000", "startTime": "2026-12-18T16:00:00Z"}}
+{"messageId": "3", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "meterWh": "1500", "timestamp": "2026-12-18T16:05:00Z"}}
+{"messageId": "4", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "meterStopWh": "2000", "stopTime": "2026-12-18T16:10:00Z"}}
+{"messageId": "5", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "meterStopWh": "2000", "stopTime": "2026-12-18T16:10:00Z"}}
+{"messageId": "6", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "meterStopWh": "2100", "stopTime": "2026-12-18T16:10:00Z"}}
+{"messageId": "7", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000999", "meterStopWh": "500", "stopTime": "2026-12-18T16:10:00Z"}}
+{"messageId": "8", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "stopTime": "2026-12-18T16:10:00Z"}}
+{"messageId": "9", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "timestamp": "2026-12-18T16:06:00Z"}}
 EOF
 ```
 
-Sessions stay Active until 4.3, so clean them before a new run:
+Expected replies: 2 is ACCEPTED, 3 to 7 are empty, 8 and 9 are INVALID_REQUEST. In the Gateway log 4 is Finished, 5 is AlreadyFinished, 6 is a Warning about a conflict, 7 is a Warning about an unknown session. In the database there is one Completed session with MeterStopWh 2000, not 2100.
+
+Clean the sessions:
 ```
 docker compose exec postgres psql -U voltgrid -d voltgrid -c 'delete from "ChargingSessions";'
+```
+
+Look at the sessions:
+```
+docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "StationId", "MeterStartWh", "MeterStopWh", "MeterStopWh" - "MeterStartWh" as "UsedWh", "Status" from "ChargingSessions";'
 ```
 
 Database down between two messages:
@@ -66,8 +84,10 @@ Database down between two messages:
 docker compose up -d --wait postgres
 ```
 
+A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
+
 ## Next
-4.3. MeterValues every few seconds while charging, then StopTransaction. The session gets its stop reading and end time through ChargingSession.Finish and becomes Completed. ConnectorState will need the transaction id and a meter that grows.
+Stage 5 in a new chat. 5.1 is the theory of event sourcing, the list of session events and the event store table. The plain session table stays until the events replace it, so both versions can be compared on our own code.
 
 ## Technical debt
 Repo and build
@@ -83,21 +103,27 @@ Contract and Gateway
 - DatabaseErrors.IsUnavailable also catches schema errors. Narrow it to transient ones, keep 57P01 as unavailable
 - Heartbeat interval is a constant, move it to appsettings.json when needed
 - Connector 0 (the whole station in OCPP) is not supported
-- StartTransaction data checks live in the Gateway handler. Move them to Application if a second entry point appears
+- Start and stop data checks live in the Gateway handlers. Move them to Application if a second entry point appears
+- StopTransaction has no reason (cable pulled, power lost). Add it for disputes and analytics
+- ErrorReply is copied into every handler
 
 Simulator
-- RETRY_LATER on a start is retried forever. A real station gives up after a timeout
+- RETRY_LATER on a start or a stop is retried forever. A real station gives up after a timeout
 - Restarting the simulator forgets connector state, the session in the database stays Active
+- Meter readings during an outage are dropped. A real station queues them
 
 By stage
+- 5.2: UpdateAsync writes every column of a detached session, a change made between read and write is lost. Optimistic concurrency
 - 5.5: a start repeated after a lost reply gets CONCURRENT_TX instead of ACCEPTED. Fix with transaction_id idempotency
+- 5.5: unique index on (StationId, TransactionId). Until then a reused transaction_id makes the stop lookup throw
 - 5.5 / 9.4: two starts at the same moment can both pass the checks. Partial unique index for one active session per connector and per tag, lock on the connector
-- 8.4: LastHeartbeat is not updated while the database is down. Stuck Active sessions after a station restart
+- 6.1: intermediate meter readings are not stored, a reboot in the middle of a session cannot be computed
+- 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and they only have the start meter
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
 - 9.3: move the simulator transport (SendAsync, lock, message ids) into its own class together with the read loop
 - 9.5: kill -9 skips cleanup in Connect, a Redis registry entry would stay behind (TTL, lease)
 - 9: revisit where logic lives. Admission and heartbeat in Gateway, sessions, authorization and tariffs in Charging.Api, statuses to Kafka at 7
 - 10.3: jitter for boot retry (30 s) and status retry (15 s)
 - 10.5: Ctrl+C waits 30 s because streams never end. A disconnect sometimes comes as OperationCanceledException and is logged as fail
-- 14: one database failure gives three fail entries, a client disconnect gives two. EF logs every SQL at Information. Tag ids are logged in full, mask them
-- 16: unit tests for the authorization rule and the start order. TimeProvider instead of DateTimeOffset.UtcNow in Application
+- 14: one database failure gives three fail entries, a client disconnect gives two. EF logs every SQL at Information. Tag ids are logged in full, mask them. A stop for an unknown session is only a Warning, add an alert
+- 16: unit tests for the authorization rule, the start order and Finish. TimeProvider instead of DateTimeOffset.UtcNow in Application
