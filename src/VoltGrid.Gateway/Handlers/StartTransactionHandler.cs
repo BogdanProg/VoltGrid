@@ -68,7 +68,7 @@ public class StartTransactionHandler
     private static string? FindInvalidField(StartTransaction start)
     {
         if (!MessageLimits.IsValidTransactionId(start.TransactionId))
-        return "transaction_id";
+            return "transaction_id";
         if (!start.HasMeterStartWh || !MessageLimits.IsValidMeter(start.MeterStartWh))
             return "meter_start_wh";
         if (start.StartTime is null)

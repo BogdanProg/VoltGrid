@@ -20,7 +20,6 @@ message StationMessage{
     StartTransaction start_transaction = 6;
     MeterValues meter_values = 7;
     StopTransaction stop_transaction = 8;
- 
   }
 }
 

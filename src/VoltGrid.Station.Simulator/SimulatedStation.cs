@@ -269,20 +269,21 @@ public class SimulatedStation
 
         var connector = _connectors[_options.DriverConnectorNumber];
         Log($"Driver tag {_options.DriverIdTag} accepted, cable plugged into connector {connector.Number}");
-        var started = await StartTransactionAsync(call, connector, ct);
+        var transactionId = await StartTransactionAsync(call, connector, ct);
         _driverDone = true;
 
-        if (started)
+        if (transactionId is not null)
         {
-            // State first, report second: if the stream breaks now, the reconnect still reports Charging
-            connector.Status = ConnectorSentStatus.Charging;
+            // State first, report second: if the stream breaks now, the reconnect still reports Charging and resumes the meter
+            connector.StartCharging(transactionId, DateTimeOffset.UtcNow);
             await ReportStatusAsync(call, connector.Number, connector.Status, ct);
             Log($"Charging on connector {connector.Number}");
+            await ChargingFlowAsync(call, connector, ct);
         }
     }
 
     // True when Gateway created the session and the station may supply energy
-    private async Task<bool> StartTransactionAsync(
+    private async Task<string?> StartTransactionAsync(
         AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
         ConnectorState connector,
         CancellationToken ct)
@@ -307,7 +308,7 @@ public class SimulatedStation
             {
                 _pendingStart = null;
                 Log($"Transaction {transactionId}: {reply.StartTransactionResponse.Status}");
-                return reply.StartTransactionResponse.Status == AuthorizationStatus.Accepted;
+                return reply.StartTransactionResponse.Status == AuthorizationStatus.Accepted ? transactionId : null;
             }
 
             if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.RetryLater)
@@ -321,7 +322,8 @@ public class SimulatedStation
             {
                 _pendingStart = null;
                 Log($"Transaction {transactionId}: invalid request, check the simulator settings against DevDataSeeder");
-                return false;
+                //in the INVALID_REQUEST branch
+                return null;
             }
 
             if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
@@ -341,6 +343,10 @@ public class SimulatedStation
         if (!_driverDone)
         {
             flows.Add(DriverFlowAsync(call, stop.Token));
+        }
+        foreach (var connector in _connectors.Values.Where(c => c.TransactionId is not null))
+        {
+            flows.Add(ChargingFlowAsync(call, connector, stop.Token));
         }
 
         try
@@ -397,5 +403,103 @@ public class SimulatedStation
         }
         
         throw new InvalidOperationException($"Unexpected reply to authorize: {reply}");
+    }
+        private async Task ChargingFlowAsync(
+        AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
+        ConnectorState connector,
+        CancellationToken ct)
+    {
+        var chargingTime = TimeSpan.FromSeconds(_options.ChargingSeconds);
+        while (connector.SupplyingSince is { } since && DateTimeOffset.UtcNow - since < chargingTime)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(_options.MeterValuesIntervalSeconds), ct);
+            await SendMeterValuesAsync(call, connector, ct);
+        }
+
+        // The meter is frozen before the stop is built, so every retry carries the same reading
+        connector.StopSupplying(_options.ChargingPowerWatts, DateTimeOffset.UtcNow);
+        await StopTransactionAsync(call, connector, ct);
+
+        connector.FinishCharging();
+        await ReportStatusAsync(call, connector.Number, connector.Status, ct);
+        Log($"Connector {connector.Number} is available again");
+    }
+
+    private async Task SendMeterValuesAsync(
+        AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
+        ConnectorState connector,
+        CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var meterWh = connector.ReadMeter(_options.ChargingPowerWatts, now);
+        var message = new StationMessage
+        {
+            MeterValues = new MeterValues
+            {
+                TransactionId = connector.TransactionId!,
+                MeterWh = meterWh,
+                Timestamp = Timestamp.FromDateTimeOffset(now)
+            }
+        };
+
+        var reply = await SendAsync(call, message, ct);
+
+        if (reply.PayloadCase == ServerMessage.PayloadOneofCase.MeterValuesResponse)
+        {
+            Log($"Connector {connector.Number}: meter {meterWh} Wh");
+            return;
+        }
+
+        if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
+        {
+            throw new StationNotAcceptedException($"MeterValues {reply.MessageId} not accepted");
+        }
+
+        throw new InvalidOperationException($"Unexpected reply to meter values: {reply}");
+    }
+
+    private async Task StopTransactionAsync(
+        AsyncDuplexStreamingCall<StationMessage, ServerMessage> call,
+        ConnectorState connector,
+        CancellationToken ct)
+    {
+        connector.PendingStop ??= new StopTransaction
+        {
+            TransactionId = connector.TransactionId!,
+            MeterStopWh = connector.MeterWh,
+            StopTime = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
+        };
+        var stopMessage = new StationMessage { StopTransaction = connector.PendingStop };
+
+        while (true)
+        {
+            var reply = await SendAsync(call, stopMessage, ct);
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.StopTransactionResponse)
+            {
+                Log($"Transaction {connector.TransactionId} stopped at {connector.MeterWh} Wh");
+                return;
+            }
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.RetryLater)
+            {
+                Log($"Stop of {connector.TransactionId}: retry later, resending in {StatusRetrySeconds} s");
+                await Task.Delay(TimeSpan.FromSeconds(StatusRetrySeconds), ct);
+                continue;
+            }
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.InvalidRequest)
+            {
+                Log($"Stop of {connector.TransactionId}: invalid request, dropped");
+                return;
+            }
+
+            if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
+            {
+                throw new StationNotAcceptedException($"StopTransaction {reply.MessageId} not accepted");
+            }
+
+            throw new InvalidOperationException($"Unexpected reply to stop transaction: {reply}");
+        }
     }
 }

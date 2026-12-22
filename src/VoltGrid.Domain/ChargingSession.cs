@@ -58,8 +58,8 @@ public class ChargingSession
         return FinishOutcome.Finished;
     }
 
-// Postgres keeps microseconds, .NET ticks are 100 ns: without trimming, a stop resent
-// with the same time would not equal the value read back from the database
+    // Postgres keeps microseconds, .NET ticks are 100 ns: without trimming, a stop resent
+    // with the same time would not equal the value read back from the database
     private static DateTimeOffset ToStoredPrecision(DateTimeOffset at)
     {
         var utc = at.ToUniversalTime();

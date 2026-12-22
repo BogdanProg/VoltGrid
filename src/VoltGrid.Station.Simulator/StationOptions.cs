@@ -8,4 +8,7 @@ public record StationOptions(
     IReadOnlyList<int> ConnectorNumbers,
     string DriverIdTag,
     int DriverDelaySeconds,
-    int DriverConnectorNumber);
+    int DriverConnectorNumber,
+    int ChargingPowerWatts,
+    int ChargingSeconds,
+    int MeterValuesIntervalSeconds);
