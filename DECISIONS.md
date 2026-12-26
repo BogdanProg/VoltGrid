@@ -251,3 +251,28 @@ Cost.
 - EF logs a handled conflict as an error.
 - The retry loop is written twice. A third copy should become shared code.
 - A new field in an event needs a default value, and a stored field cannot be renamed.
+
+## 15. Reading a session: the state is built from its events
+Stage 5.3, 2026-12-26
+
+Domain. Start, Finish and RecordMeter only decide what happened and create an event. The fields are changed in one method, Apply. Raise is used for a new event, it calls Apply and adds the event to the unsaved list. Replay is used for stored events, it takes an empty session and calls Apply for each of them.
+
+Infrastructure. FindByTransactionAsync takes the session id from ChargingSessions, reads the events of this session ordered by Version and passes them to Replay. The rest of the row is not read.
+
+The ChargingSessions table stays. It finds a session by station and transaction id, and it answers whether a tag has an active session. It is a copy made for searching, the events are the source of truth.
+
+Why.
+- If the fields were changed in two places, a live session and a rebuilt one could end up with different money.
+- Apply has no checks. The event already happened, and a rule changed next year must not make old sessions unreadable.
+- Apply has no clock and creates no ids, so the same events always give the same session.
+- Replay must not use Raise. The old events would be saved again, their versions are taken, and the session could never be finished.
+- A history that does not begin with SessionStarted is an error. Without it there is no price and no station.
+- Events are ordered by Version and not by RecordedAt, because clocks of two servers can differ.
+
+Checked by hand. The start meter and the price in the row were changed to 9 and 0 in the middle of a session. After the stop the row had 1000 and 1.89 again.
+
+Cost.
+- Every message reads all events of the session. Snapshots come at 5.4.
+- Reading a session takes two queries instead of one.
+- A session row without events cannot be read. Test sessions made before 5.2 had to be deleted.
+- A wrong row is repaired only by the next change of the session. Until then a search by status can see wrong data.

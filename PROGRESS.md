@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-5.2 is done. Every change of a session is saved together with its event, and two changes at the same time no longer overwrite each other. The session is still read from its own table. Next is 5.3: building the session from its events.
+5.3 is done. A session is built from its events every time it is read. The ChargingSessions table is only used to find the session and to search by status. Next is 5.4: snapshots, and recovery after a Gateway restart.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -14,6 +14,7 @@
 - [x] 4.3 MeterValues and StopTransaction, a full session from start to stop, sessions still in a plain table (decision 12)
 - [x] 5.1 Event sourcing: list of session events, SessionEvents table (decision 13)
 - [x] 5.2 Events are saved with the session, session version, retry after a version conflict (decision 14)
+- [x] 5.3 The session is rebuilt from its events on every read (decision 15)
 
 ## Where things are
 
@@ -40,10 +41,11 @@ Application and Infrastructure
 Event store
 - Events are records in Domain/SessionEvents.cs: SessionStarted, MeterRecorded, SessionStopped, ConflictingStopReceived.
 - StoredSessionEvent is the table row and lives in Infrastructure. The key is (SessionId, Version).
-- ChargingSession collects new events in NewEvents and counts them in Version.
+- ChargingSession changes its fields only in Apply. Raise is for a new event: Apply plus NewEvents. Replay is for stored events: Apply only. A new event type needs a case in Apply.
 - SessionEventSerializer turns an event into a row and back. A new event type must be added to its dictionary.
 - ChargingSessionRepository saves the session row and the events in one transaction and throws SessionVersionConflictException when the version is taken.
-- Reading still uses only ChargingSessions. FromStored is not used yet.
+- FindByTransactionAsync takes only the id from ChargingSessions, then reads the events by Version and calls ChargingSession.Replay.
+- A session row without events cannot be read any more. Delete old test sessions.
 
 Contract
 - Station sends boot_notification 2, heartbeat 3, status_notification 4, authorize 5, start_transaction 6, meter_values 7, stop_transaction 8.
@@ -112,6 +114,16 @@ EOF
 ```
 The stop gets an empty reply. The events are SessionStarted, SessionStopped 2000, ConflictingStopReceived 2100. The session has Version 3 and MeterStopWh 2000. The Gateway log has one duplicate key error for PK_SessionEvents.
 
+State comes from the events. Clean the sessions, send messages 1 to 3, then break the row:
+```
+docker compose exec -T postgres psql -U voltgrid -d voltgrid -c 'update "ChargingSessions" set "MeterStartWh" = 9, "PricePerKwh" = 0;'
+```
+Send messages 1 and 4 and look at the row:
+```
+docker compose exec -T postgres psql -U voltgrid -d voltgrid -c 'select "MeterStartWh", "MeterStopWh", "PricePerKwh", "Status", "Version" from "ChargingSessions";'
+```
+MeterStartWh is 1000 again, PricePerKwh is 1.89, Status is 2 and Version is 3.
+
 Database down between two messages:
 ```
 { echo '<msg 1>'; sleep 2; docker compose stop postgres >/dev/null 2>&1; echo '<msg 2>'; } | vg ST-002
@@ -121,7 +133,7 @@ docker compose up -d --wait postgres
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
 ## Next
-5.3 in a new chat. Read the events of a session and build its state from zero, then compare the result with the row in ChargingSessions.
+5.4 in a new chat. Snapshots, so a long session does not read all its events for every message. Then restart Gateway in the middle of a session and check that nothing is lost.
 
 ## Technical debt
 Repo and build
