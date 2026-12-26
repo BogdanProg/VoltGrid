@@ -31,23 +31,11 @@ public class ChargingSession
         decimal meterStartWh,
         DateTimeOffset at)
     {
-        var session = new ChargingSession
-        {
-            Id = Guid.CreateVersion7(),
-            StartTime = ToStoredPrecision(at),
-            Status = ChargingSessionStatus.Active,
-            StationId = stationId,
-            ConnectorNumber = connectorNumber,
-            TransactionId = transactionId,
-            RfidTagId = rfidTagId,
-            TariffId = tariffId,
-            PricePerKwh = pricePerKwh,
-            MeterStartWh = meterStartWh
-        };
+        var session = new ChargingSession();
 
         session.Raise(new SessionStarted(
-            session.Id, stationId, connectorNumber, transactionId, rfidTagId,
-            tariffId, pricePerKwh, meterStartWh, session.StartTime));
+            Guid.CreateVersion7(), stationId, connectorNumber, transactionId, rfidTagId,
+            tariffId, pricePerKwh, meterStartWh, ToStoredPrecision(at)));
 
         return session;
     }
@@ -67,10 +55,7 @@ public class ChargingSession
 
         if (Status != ChargingSessionStatus.Active)
             throw new InvalidOperationException($"Cannot finish a charging session in status {Status}.");
-
-        MeterStopWh = meterStopWh;
-        EndTime = endTime;
-        Status = ChargingSessionStatus.Completed;
+        
         Raise(new SessionStopped(meterStopWh, endTime));
         return FinishOutcome.Finished;
     }
@@ -89,7 +74,43 @@ public class ChargingSession
     
     private void Raise(SessionEvent sessionEvent)
     {
+        Apply(sessionEvent);
         _newEvents.Add(sessionEvent);
+    }
+
+// Replay runs this on old events: no checks, no clock, no new ids here
+    private void Apply(SessionEvent sessionEvent)
+    {
+        switch (sessionEvent)
+        {
+            case SessionStarted started:
+                Id = started.SessionId;
+                StationId = started.StationId;
+                ConnectorNumber = started.ConnectorNumber;
+                TransactionId = started.TransactionId;
+                RfidTagId = started.RfidTagId;
+                TariffId = started.TariffId;
+                PricePerKwh = started.PricePerKwh;
+                MeterStartWh = started.MeterStartWh;
+                StartTime = started.StartedAt;
+                Status = ChargingSessionStatus.Active;
+                break;
+
+            case SessionStopped stopped:
+                MeterStopWh = stopped.MeterStopWh;
+                EndTime = stopped.StoppedAt;
+                Status = ChargingSessionStatus.Completed;
+                break;
+
+            case MeterRecorded:
+            case ConflictingStopReceived:
+                break;
+
+            default:
+                throw new InvalidOperationException(
+                    $"Session event {sessionEvent.GetType().Name} is not handled.");
+        }
+
         Version++;
     }
 }
