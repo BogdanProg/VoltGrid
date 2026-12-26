@@ -42,9 +42,16 @@ public class StopTransactionHandler
         {
             result = await _sessions.StopAsync(command, ct);
         }
+        
         catch (Exception ex) when (DatabaseErrors.IsUnavailable(ex))
         {
             _logger.LogError(ex, "StopTransaction {TransactionId} at {StationId} postponed: database unavailable", stop.TransactionId, state.StationId);
+            return ErrorReply(ErrorCode.RetryLater);
+        }
+        
+        catch (SessionVersionConflictException ex)
+        {
+            _logger.LogWarning(ex, "StopTransaction {TransactionId} at {StationId} postponed: session keeps changing", stop.TransactionId, state.StationId);
             return ErrorReply(ErrorCode.RetryLater);
         }
 
