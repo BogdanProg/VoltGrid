@@ -46,6 +46,8 @@ builder.Services.AddSingleton<StopTransactionHandler>();
 
 builder.Services.AddSingleton<MeterValuesHandler>();
 
+builder.Services.AddSingleton<RecordMeterService>();
+
 var app = builder.Build();
 
 app.MapGrpcService<StationLinkService>();

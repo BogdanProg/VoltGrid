@@ -4,13 +4,14 @@ namespace VoltGrid.Application.Sessions;
 
 public class StopTransactionService
 {
+    private const int MaxAttempts = 3;
+    
     private readonly IChargingSessionRepository _sessions;
 
     public StopTransactionService(IChargingSessionRepository sessions)
     {
         _sessions = sessions;
     }
-    private const int MaxAttempts = 3;
 
     public async Task<StopTransactionResult> StopAsync(StopTransactionCommand command, CancellationToken ct)
     {

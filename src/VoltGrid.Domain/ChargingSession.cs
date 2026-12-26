@@ -74,6 +74,10 @@ public class ChargingSession
         Raise(new SessionStopped(meterStopWh, endTime));
         return FinishOutcome.Finished;
     }
+    
+    // Kept even after the stop: a late reading is still a fact
+    public void RecordMeter(decimal meterWh, DateTimeOffset at) =>
+        Raise(new MeterRecorded(meterWh, ToStoredPrecision(at)));
 
     // Postgres keeps microseconds, .NET ticks are 100 ns: without trimming, a stop resent
     // with the same time would not equal the value read back from the database
