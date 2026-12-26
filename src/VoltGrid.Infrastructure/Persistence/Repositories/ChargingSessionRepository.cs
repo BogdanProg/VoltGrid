@@ -28,11 +28,27 @@ public class ChargingSessionRepository : IChargingSessionRepository
         await SaveWithEventsAsync(db, session, ct);
     }
     public async Task<ChargingSession?> FindByTransactionAsync(string stationId, string transactionId, CancellationToken ct)
-    {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.ChargingSessions.SingleOrDefaultAsync(
-            s => s.StationId == stationId && s.TransactionId == transactionId, ct);
-    }
+{
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+
+    // The table is used only to find the id, the state comes from the events
+    var sessionId = await db.ChargingSessions
+        .Where(s => s.StationId == stationId && s.TransactionId == transactionId)
+        .Select(s => (Guid?)s.Id)
+        .SingleOrDefaultAsync(ct);
+
+    if (sessionId is null)
+        return null;
+
+    var rows = await db.SessionEvents
+        .AsNoTracking()
+        .Where(e => e.SessionId == sessionId.Value)
+        .OrderBy(e => e.Version)
+        .ToListAsync(ct);
+
+    var events = rows.Select(SessionEventSerializer.FromStored).ToList();
+    return ChargingSession.Replay(events);
+}
 
     public async Task UpdateAsync(ChargingSession session, CancellationToken ct)
     {
