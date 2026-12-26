@@ -39,6 +39,19 @@ public class ChargingSession
 
         return session;
     }
+    
+    public static ChargingSession Replay(IReadOnlyList<SessionEvent> events)
+    {
+        if (events.FirstOrDefault() is not SessionStarted)
+            throw new InvalidOperationException("Session history must begin with SessionStarted.");
+
+        var session = new ChargingSession();
+
+        foreach (var sessionEvent in events)
+            session.Apply(sessionEvent);
+
+        return session;
+    }
 
     public FinishOutcome Finish(decimal meterStopWh, DateTimeOffset at)
     {
