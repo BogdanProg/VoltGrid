@@ -202,7 +202,7 @@ Events. A charging session has four events. SessionStarted carries everything fi
 
 A stop repeated with the same values is not an event. The station still gets its reply. A heartbeat is not an event either, it is about the station and not about the session.
 
-Storage. All events live in one table, SessionEvents, and rows are only added. The columns are SessionId, Version, EventType, Payload (jsonb) and RecordedAt. The primary key is (SessionId, Version). Version is the number of the event within its session. The row class StoredSessionEvent lives in Infrastructure, Domain knows nothing about JSON or versions.
+Storage. All events live in one table, SessionEvents, and rows are only added. The columns are SessionId, Version, EventType, Payload (jsonb) and RecordedAt. The primary key is (SessionId, Version). Version is the number of the event within its session. The row class StoredSessionEvent lives in Infrastructure, Domain knows nothing about JSON. The events do not carry their version, the session does (decision 14).
 
 This changes decision 12. Meter readings will be stored as events and not only logged.
 
@@ -221,3 +221,33 @@ Cost.
 - A reading every 10 s is about 360 events per hour of charging. Snapshots come at 5.4.
 - Events cannot be searched by status. The check for an active session of a tag still needs a normal table.
 - Old events stay in the table forever, so every later version of the code must be able to read them.
+
+## 14. Writing session events: one transaction, the version decides who was first
+Stage 5.2, 2026-12-26
+
+Domain. ChargingSession has a Version, the number of its last event, and a list of new events that are not saved yet. Every change goes through Raise, which adds the event and increases the version. RecordMeter adds a MeterRecorded event and changes no fields. It also works after the stop, because a late reading is still a fact.
+
+Infrastructure. SessionEventSerializer turns an event into a table row and back. The names in EventType are written by hand and not taken from the class names. A field missing in the JSON is an error. The repository saves the session row and its new events with one SaveChanges, so either both are written or none. When the version is already taken, Postgres refuses the insert because of the primary key, and the repository throws SessionVersionConflictException.
+
+Application. StopTransactionService and RecordMeterService catch the conflict, read the session again and repeat the whole decision, three attempts at most. After that Gateway answers RETRY_LATER. A conflicting stop is now saved as an event, the session keeps the first values.
+
+This replaces a part of decision 12. Meter readings are stored, and a reading for an unknown session is acknowledged with a Warning, the same as a stop.
+
+Why.
+- Two streams of one station can stop the same session at the same time. Both read it as active and the second save silently replaced the first meter.
+- Conflicts are rare, so nobody waits on a lock while deciding. The loser pays with one more read.
+- Saving the same object again does not help. Its version is still taken, and its decision was made on an old state. After a new read the same stop may turn into a conflict or into nothing.
+- With two separate transactions the session could become Completed without its stop event. The station would send the stop again, Finish would answer AlreadyFinished and the event would never appear.
+- The conflict has its own exception because Gateway reads any Npgsql error as a database that is down.
+- Old rows keep the old name after a class is renamed, so the names must not follow the classes.
+- Without the check a missing meter would be read as 0, which looks like a counter reset.
+
+Checked by hand. psql held version 2 with a stop of 2000 in an open transaction while Gateway received a stop of 2100. After the commit the events were SessionStarted, SessionStopped 2000 and ConflictingStopReceived 2100, and the session kept 2000.
+
+Cost.
+- The version is checked only when there is an event to insert. A change of the session without an event would not be protected, so every change must raise one.
+- A message repeated after a lost reply can write the same MeterRecorded or ConflictingStopReceived twice (5.5).
+- Each reading also rewrites the session row, because the version lives there.
+- EF logs a handled conflict as an error.
+- The retry loop is written twice. A third copy should become shared code.
+- A new field in an event needs a default value, and a stored field cannot be renamed.

@@ -472,7 +472,7 @@ public class SimulatedStation
             Log($"Connector {connector.Number}: meter {meterWh} Wh not recorded, skipped");
             return;
         }
-        
+
         if (reply.PayloadCase == ServerMessage.PayloadOneofCase.Error && reply.Error.Code == ErrorCode.NotAccepted)
         {
             throw new StationNotAcceptedException($"MeterValues {reply.MessageId} not accepted");

@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-5.1 is done. The session events and the event store table exist, but nothing writes to the table yet. Next is 5.2: saving events, the session version and optimistic concurrency.
+5.2 is done. Every change of a session is saved together with its event, and two changes at the same time no longer overwrite each other. The session is still read from its own table. Next is 5.3: building the session from its events.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -13,6 +13,7 @@
 - [x] 4.2 StartTransaction creates a session, the simulator drives the whole start (decision 11)
 - [x] 4.3 MeterValues and StopTransaction, a full session from start to stop, sessions still in a plain table (decision 12)
 - [x] 5.1 Event sourcing: list of session events, SessionEvents table (decision 13)
+- [x] 5.2 Events are saved with the session, session version, retry after a version conflict (decision 14)
 
 ## Where things are
 
@@ -21,25 +22,28 @@ Simulator
 - Two flows share one stream: heartbeat and the driver. SemaphoreSlim keeps one request in flight. When one flow fails, the other one is cancelled and awaited before the reconnect.
 - The driver comes once per process, 30 s after start. Tag is the first argument, default 01A1B2C3D4. Flow: Authorize, StartTransaction on connector 1, status Charging, a meter reading every 10 s for 60 s at 11 kW, StopTransaction, status Available.
 - The meter follows the clock while energy flows, also while the link is down.
-- A start and a stop each keep the same payload until they get an answer, also after RETRY_LATER or a reconnect.
+- A start and a stop each keep the same payload until they get an answer, also after RETRY_LATER or a reconnect. A meter reading that gets RETRY_LATER is skipped, the next one covers it.
 - Connector state (status, meter, transaction id, pending stop) lives for the whole process. A reconnect reports the real status and resumes the readings. Restarting the simulator forgets it.
 
 Gateway
 - StationLinkService is transport only. Each message type has its own handler in Handlers/.
 - New message: handler, AddSingleton in Program.cs, field and constructor parameter in StationLinkService, one switch line.
 - Start, meter and stop handlers check admission, then the message data with MessageLimits, then do their work.
-- MeterValuesHandler only logs the reading. StopTransactionHandler answers every valid stop with an empty reply and picks the log level from the outcome.
+- MeterValuesHandler saves the reading through RecordMeterService. A version conflict that survives three attempts gives RETRY_LATER. StopTransactionHandler answers every valid stop with an empty reply and picks the log level from the outcome.
 
 Application and Infrastructure
 - AuthorizationService returns the decision together with the normalised tag id.
 - StartTransactionService checks connector, tariff, tag and an active session for the tag, in that order. Then ChargingSession.Start and save.
-- StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves only when the session was really finished.
+- StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves when there is a new event. RecordMeterService does the same with ChargingSession.RecordMeter. Both read the session again after a version conflict, three attempts at most.
 - Ports live in Application, repositories in Infrastructure. Every call gets a short-lived DbContext from the factory, so UpdateAsync saves a detached session with Update.
 
 Event store
 - Events are records in Domain/SessionEvents.cs: SessionStarted, MeterRecorded, SessionStopped, ConflictingStopReceived.
 - StoredSessionEvent is the table row and lives in Infrastructure. The key is (SessionId, Version).
-- The services still use only ChargingSessions.
+- ChargingSession collects new events in NewEvents and counts them in Version.
+- SessionEventSerializer turns an event into a row and back. A new event type must be added to its dictionary.
+- ChargingSessionRepository saves the session row and the events in one transaction and throws SessionVersionConflictException when the version is taken.
+- Reading still uses only ChargingSessions. FromStored is not used yet.
 
 Contract
 - Station sends boot_notification 2, heartbeat 3, status_notification 4, authorize 5, start_transaction 6, meter_values 7, stop_transaction 8.
@@ -72,17 +76,41 @@ vg ST-002 <<'EOF'
 EOF
 ```
 
-Expected replies: 2 is ACCEPTED, 3 to 7 are empty, 8 and 9 are INVALID_REQUEST. In the Gateway log 4 is Finished, 5 is AlreadyFinished, 6 is a Warning about a conflict, 7 is a Warning about an unknown session. In the database there is one Completed session with MeterStopWh 2000, not 2100.
+Expected replies: 2 is ACCEPTED, 3 to 7 are empty, 8 and 9 are INVALID_REQUEST. In the Gateway log 4 is Finished, 5 is AlreadyFinished, 6 is a Warning about a conflict, 7 is a Warning about an unknown session. In the database there is one Completed session with MeterStopWh 2000, not 2100, and Version 4. The events are SessionStarted, MeterRecorded 1500, SessionStopped 2000, ConflictingStopReceived 2100.
 
 Clean the sessions:
 ```
-docker compose exec postgres psql -U voltgrid -d voltgrid -c 'delete from "ChargingSessions";'
+docker compose exec postgres psql -U voltgrid -d voltgrid -c 'delete from "SessionEvents"; delete from "ChargingSessions";'
 ```
 
 Look at the sessions:
 ```
 docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "StationId", "MeterStartWh", "MeterStopWh", "MeterStopWh" - "MeterStartWh" as "UsedWh", "Status" from "ChargingSessions";'
 ```
+
+Look at the events:
+```
+docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "Version", "EventType", "Payload" from "SessionEvents" order by "SessionId", "Version";'
+```
+
+Version conflict. Clean the sessions, send only messages 1 and 2, then paste the whole block. psql takes version 2 and keeps it for 10 s, the stop from Gateway has to wait and try again:
+```
+docker compose exec -T postgres psql -U voltgrid -d voltgrid <<'EOF' &
+begin;
+insert into "SessionEvents" ("SessionId", "Version", "EventType", "Payload", "RecordedAt")
+select "Id", 2, 'SessionStopped', '{"MeterStopWh": 2000, "StoppedAt": "2026-12-18T16:10:00+00:00"}', now()
+from "ChargingSessions";
+update "ChargingSessions" set "Status" = 2, "MeterStopWh" = 2000, "EndTime" = '2026-12-18T16:10:00Z', "Version" = 2;
+select pg_sleep(10);
+commit;
+EOF
+sleep 3
+vg ST-002 <<'EOF'
+{"messageId": "1", "bootNotification": {"model": "Pro", "serialNumber": "456", "firmwareVersion": "1.0.5"}}
+{"messageId": "2", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000101", "meterStopWh": "2100", "stopTime": "2026-12-18T16:10:00Z"}}
+EOF
+```
+The stop gets an empty reply. The events are SessionStarted, SessionStopped 2000, ConflictingStopReceived 2100. The session has Version 3 and MeterStopWh 2000. The Gateway log has one duplicate key error for PK_SessionEvents.
 
 Database down between two messages:
 ```
@@ -93,7 +121,7 @@ docker compose up -d --wait postgres
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
 ## Next
-5.2 in a new chat. Turn events into rows and back, write them with the next version and handle the case when another writer took that version first. The plain session table stays until the events replace it, so both versions can be compared on our own code.
+5.3 in a new chat. Read the events of a session and build its state from zero, then compare the result with the row in ChargingSessions.
 
 ## Technical debt
 Repo and build
@@ -112,6 +140,7 @@ Contract and Gateway
 - Start and stop data checks live in the Gateway handlers. Move them to Application if a second entry point appears
 - StopTransaction has no reason (cable pulled, power lost). Add it for disputes and analytics
 - ErrorReply is copied into every handler
+- The retry after a version conflict is copied in two services. Move it to one place with the third copy
 
 Simulator
 - RETRY_LATER on a start or a stop is retried forever. A real station gives up after a timeout
@@ -119,17 +148,17 @@ Simulator
 - Meter readings during an outage are dropped. A real station queues them
 
 By stage
-- 5.2: UpdateAsync writes every column of a detached session, a change made between read and write is lost. Optimistic concurrency
 - 5.5: a start repeated after a lost reply gets CONCURRENT_TX instead of ACCEPTED. Fix with transaction_id idempotency
 - 5.5: unique index on (StationId, TransactionId). Until then a reused transaction_id makes the stop lookup throw
+- 5.5: a meter reading or a conflicting stop repeated after a lost reply writes a second event
 - 5.5 / 9.4: two starts at the same moment can both pass the checks. Partial unique index for one active session per connector and per tag, lock on the connector
-- 6.1: meter readings are not written as events yet, a reboot in the middle of a session cannot be computed. Decide what to do with a reading that arrives after the stop
-- 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and they only have the start meter
+- 6.1: decide what to do with a reading that arrives after the stop
+- 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and only their readings show how much was used
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
 - 9.3: move the simulator transport (SendAsync, lock, message ids) into its own class together with the read loop
 - 9.5: kill -9 skips cleanup in Connect, a Redis registry entry would stay behind (TTL, lease)
 - 9: revisit where logic lives. Admission and heartbeat in Gateway, sessions, authorization and tariffs in Charging.Api, statuses to Kafka at 7
 - 10.3: jitter for boot retry (30 s) and status retry (15 s)
 - 10.5: Ctrl+C waits 30 s because streams never end. A disconnect sometimes comes as OperationCanceledException and is logged as fail
-- 14: one database failure gives three fail entries, a client disconnect gives two. EF logs every SQL at Information. Tag ids are logged in full, mask them. A stop for an unknown session is only a Warning, add an alert
+- 14: one database failure gives three fail entries, a client disconnect gives two. EF logs every SQL at Information and a handled version conflict as an error. Tag ids are logged in full, mask them. A stop for an unknown session is only a Warning, add an alert
 - 16: unit tests for the authorization rule, the start order and Finish. TimeProvider instead of DateTimeOffset.UtcNow in Application
