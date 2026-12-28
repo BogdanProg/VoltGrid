@@ -16,6 +16,9 @@ public class VoltGridDbContext : DbContext
     public DbSet<Connector> Connectors => Set<Connector>();
 
     public DbSet<StoredSessionEvent> SessionEvents => Set<StoredSessionEvent>();
+    
+    public DbSet<StoredSessionSnapshot> SessionSnapshots => Set<StoredSessionSnapshot>();
+    
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(VoltGridDbContext).Assembly);
