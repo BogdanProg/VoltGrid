@@ -81,6 +81,12 @@ public class ChargingSession
 
         return session;
     }
+    
+    public bool IsSameStart(int connectorNumber, string rfidTagId, decimal meterStartWh, DateTimeOffset at) =>
+        ConnectorNumber == connectorNumber
+        && RfidTagId == rfidTagId
+        && MeterStartWh == meterStartWh
+        && StartTime == ToStoredPrecision(at);
 
     public FinishOutcome Finish(decimal meterStopWh, DateTimeOffset at)
     {

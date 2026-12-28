@@ -21,10 +21,14 @@ public class StartTransactionService
         _authorization = authorization;
         _sessions = sessions;
     }
-
-    //What no tag can fix comes first, then the driver's tag
+    
     public async Task<StartTransactionOutcome> StartAsync(StartTransactionCommand command, CancellationToken ct)
     {
+        // A repeated start gets the first answer again, even if the tag or the tariff has changed since
+        var existing = await _sessions.FindByTransactionAsync(command.StationId, command.TransactionId, ct);
+        if (existing is not null)
+            return ToRepeatOutcome(existing, command);
+        // What no tag can fix comes first, then the driver's tag
         var connector = await _connectors.FindAsync(command.StationId, command.ConnectorNumber, ct);
         if (connector is null)
             return StartTransactionOutcome.UnknownConnector;
@@ -55,6 +59,15 @@ public class StartTransactionService
         return StartTransactionOutcome.Accepted;
     }
 
+    private static StartTransactionOutcome ToRepeatOutcome(ChargingSession existing, StartTransactionCommand command)
+    {
+        var tagId = AuthorizationService.NormaliseTag(command.IdTag);
+
+        return existing.IsSameStart(command.ConnectorNumber, tagId, command.MeterStartWh, command.StartTime)
+            ? StartTransactionOutcome.AlreadyStarted
+            : StartTransactionOutcome.ConflictingStart;
+    }
+    
     private static StartTransactionOutcome ToRefusal(AuthorizationDecision decision) => decision switch
     {
         AuthorizationDecision.Blocked => StartTransactionOutcome.TagBlocked,

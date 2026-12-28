@@ -15,7 +15,7 @@ public class AuthorizationService
 
     public async Task<AuthorizationResult> AuthorizeAsync(string idTag, CancellationToken ct)
     {
-        var tagId = idTag.Trim().ToUpperInvariant();
+        var tagId = NormaliseTag(idTag);
         if (tagId.Length == 0 || tagId.Length > MaxTagLength)
             return new AuthorizationResult(AuthorizationDecision.Invalid, tagId);
 
@@ -25,4 +25,6 @@ public class AuthorizationService
 
         return new AuthorizationResult(tag.CheckAuthorization(DateTimeOffset.UtcNow), tagId);
     }
+    
+    public static string NormaliseTag(string idTag) => idTag.Trim().ToUpperInvariant();
 }

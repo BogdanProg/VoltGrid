@@ -50,7 +50,9 @@ public class StartTransactionHandler
             return ErrorReply(ErrorCode.RetryLater);
         }
 
-        if (outcome is StartTransactionOutcome.UnknownConnector or StartTransactionOutcome.TariffInactive)
+        if (outcome is StartTransactionOutcome.UnknownConnector
+            or StartTransactionOutcome.TariffInactive
+            or StartTransactionOutcome.ConflictingStart)
         {
             _logger.LogWarning("StartTransaction {TransactionId} at {StationId} connector {ConnectorNumber} refused: {Outcome}", start.TransactionId, state.StationId, start.ConnectorNumber, outcome);
             return ErrorReply(ErrorCode.InvalidRequest);
@@ -78,7 +80,7 @@ public class StartTransactionHandler
 
     private static AuthorizationStatus ToContract(StartTransactionOutcome outcome) => outcome switch
     {
-        StartTransactionOutcome.Accepted => AuthorizationStatus.Accepted,
+        StartTransactionOutcome.Accepted or StartTransactionOutcome.AlreadyStarted => AuthorizationStatus.Accepted,
         StartTransactionOutcome.TagBlocked => AuthorizationStatus.Blocked,
         StartTransactionOutcome.TagExpired => AuthorizationStatus.Expired,
         StartTransactionOutcome.TagInvalid => AuthorizationStatus.Invalid,

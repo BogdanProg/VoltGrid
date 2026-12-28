@@ -9,5 +9,7 @@ public enum StartTransactionOutcome
     TagInvalid = 4,
     ConcurrentTx = 5,
     UnknownConnector = 6,
-    TariffInactive = 7
+    TariffInactive = 7,
+    AlreadyStarted = 8,
+    ConflictingStart = 9
 }
