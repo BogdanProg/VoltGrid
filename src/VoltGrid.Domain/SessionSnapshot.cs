@@ -1,0 +1,16 @@
+namespace VoltGrid.Domain;
+
+public sealed record SessionSnapshot(
+    Guid SessionId,
+    int Version,
+    string StationId,
+    int ConnectorNumber,
+    string TransactionId,
+    string RfidTagId,
+    Guid TariffId,
+    decimal PricePerKwh,
+    decimal MeterStartWh,
+    DateTimeOffset StartTime,
+    decimal? MeterStopWh,
+    DateTimeOffset? EndTime,
+    ChargingSessionStatus Status);

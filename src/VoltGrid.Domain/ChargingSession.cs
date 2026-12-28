@@ -52,6 +52,35 @@ public class ChargingSession
 
         return session;
     }
+    
+    public SessionSnapshot ToSnapshot() => new(
+        Id, Version, StationId, ConnectorNumber, TransactionId, RfidTagId, TariffId,
+        PricePerKwh, MeterStartWh, StartTime, MeterStopWh, EndTime, Status);
+    
+    public static ChargingSession Replay(SessionSnapshot snapshot, IReadOnlyList<SessionEvent> newerEvents)
+    {
+        var session = new ChargingSession
+        {
+            Id = snapshot.SessionId,
+            Version = snapshot.Version,
+            StationId = snapshot.StationId,
+            ConnectorNumber = snapshot.ConnectorNumber,
+            TransactionId = snapshot.TransactionId,
+            RfidTagId = snapshot.RfidTagId,
+            TariffId = snapshot.TariffId,
+            PricePerKwh = snapshot.PricePerKwh,
+            MeterStartWh = snapshot.MeterStartWh,
+            StartTime = snapshot.StartTime,
+            MeterStopWh = snapshot.MeterStopWh,
+            EndTime = snapshot.EndTime,
+            Status = snapshot.Status
+        };
+
+        foreach (var sessionEvent in newerEvents)
+            session.Apply(sessionEvent);
+
+        return session;
+    }
 
     public FinishOutcome Finish(decimal meterStopWh, DateTimeOffset at)
     {
