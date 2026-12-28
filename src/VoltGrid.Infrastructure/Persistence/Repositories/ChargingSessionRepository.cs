@@ -7,6 +7,8 @@ namespace VoltGrid.Infrastructure.Persistence.Repositories;
 
 public class ChargingSessionRepository : IChargingSessionRepository
 {
+    private const int SnapshotInterval = 50;
+    
     private readonly IDbContextFactory<VoltGridDbContext> _dbFactory;
 
     public ChargingSessionRepository(IDbContextFactory<VoltGridDbContext> dbFactory)
@@ -28,27 +30,38 @@ public class ChargingSessionRepository : IChargingSessionRepository
         await SaveWithEventsAsync(db, session, ct);
     }
     public async Task<ChargingSession?> FindByTransactionAsync(string stationId, string transactionId, CancellationToken ct)
-{
-    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
-    // The table is used only to find the id, the state comes from the events
-    var sessionId = await db.ChargingSessions
-        .Where(s => s.StationId == stationId && s.TransactionId == transactionId)
-        .Select(s => (Guid?)s.Id)
-        .SingleOrDefaultAsync(ct);
+        // The table is used only to find the id, the state comes from the events
+        var sessionId = await db.ChargingSessions
+            .Where(s => s.StationId == stationId && s.TransactionId == transactionId)
+            .Select(s => (Guid?)s.Id)
+            .SingleOrDefaultAsync(ct);
 
-    if (sessionId is null)
-        return null;
+        if (sessionId is null)
+            return null;
 
-    var rows = await db.SessionEvents
-        .AsNoTracking()
-        .Where(e => e.SessionId == sessionId.Value)
-        .OrderBy(e => e.Version)
-        .ToListAsync(ct);
+        var snapshot = await db.SessionSnapshots
+            .AsNoTracking()
+            .Where(s => s.SessionId == sessionId.Value)
+            .OrderByDescending(s => s.Version)
+            .FirstOrDefaultAsync(ct);
 
-    var events = rows.Select(SessionEventSerializer.FromStored).ToList();
-    return ChargingSession.Replay(events);
-}
+        var snapshotVersion = snapshot?.Version ?? 0;
+
+        var rows = await db.SessionEvents
+            .AsNoTracking()
+            .Where(e => e.SessionId == sessionId.Value && e.Version > snapshotVersion)
+            .OrderBy(e => e.Version)
+            .ToListAsync(ct);
+
+        var events = rows.Select(SessionEventSerializer.FromStored).ToList();
+
+        return snapshot is null
+            ? ChargingSession.Replay(events)
+            : ChargingSession.Replay(SessionSnapshotSerializer.FromStored(snapshot), events);
+    }
 
     public async Task UpdateAsync(ChargingSession session, CancellationToken ct)
     {
@@ -61,13 +74,18 @@ public class ChargingSessionRepository : IChargingSessionRepository
     private static async Task SaveWithEventsAsync(VoltGridDbContext db, ChargingSession session, CancellationToken ct)
     {
         var recordedAt = DateTimeOffset.UtcNow;
-        var version = session.Version - session.NewEvents.Count;
+        var savedVersion = session.Version - session.NewEvents.Count;
+        var version = savedVersion;
 
         foreach (var sessionEvent in session.NewEvents)
         {
             version++;
             db.SessionEvents.Add(SessionEventSerializer.ToStored(session.Id, version, sessionEvent, recordedAt));
         }
+
+        // Not version % 50 == 0: a save with several events could jump over 50
+        if (session.Version / SnapshotInterval > savedVersion / SnapshotInterval)
+            db.SessionSnapshots.Add(SessionSnapshotSerializer.ToStored(session.ToSnapshot(), recordedAt));
 
         try
         {
@@ -83,6 +101,6 @@ public class ChargingSessionRepository : IChargingSessionRepository
         ex.InnerException is PostgresException
         {
             SqlState: PostgresErrorCodes.UniqueViolation,
-            ConstraintName: "PK_SessionEvents"
+            ConstraintName: "PK_SessionEvents" or "PK_SessionSnapshots"
         };
 }
