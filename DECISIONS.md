@@ -276,3 +276,32 @@ Cost.
 - Reading a session takes two queries instead of one.
 - A session row without events cannot be read. Test sessions made before 5.2 had to be deleted.
 - A wrong row is repaired only by the next change of the session. Until then a search by status can see wrong data.
+
+## 16. Snapshots: a saved state so that a long session is read faster
+Stage 5.4, 2026-12-28
+
+Domain. SessionSnapshot holds all fields of the session and the version of the last event included in it. ToSnapshot creates it. A second Replay takes a snapshot and the newer events, and runs the same Apply for them.
+
+Infrastructure. Snapshots live in their own table, SessionSnapshots, with the key (SessionId, Version). The state is one jsonb column. A new row is added every 50 events, old rows are not changed. It is saved in the same SaveChanges as the events. A read takes the last snapshot and only the events after it.
+
+Gateway restart. No code was needed. Gateway keeps only the open stream and the boot status of that stream in memory. The session is read from the database for every message, and admission after a reconnect is checked by LastBootStatus.
+
+Why.
+- Without snapshots every reading reads all earlier ones. An hour of charging is 360 events and about 65 000 rows read in total.
+- A snapshot is a cache. The events stay the source of truth, so all snapshots can be deleted at any time.
+- With two separate saves a snapshot could be ahead of the events and count an event that does not exist.
+- The ChargingSessions row has the same fields, but it is a copy for searching and will change with the needs of the search. A wrong price in it must not reach the money.
+- A new row is always a plain insert. With one row per session the code has to know whether the row exists.
+- The check compares Version / 50 before and after the save. Version % 50 == 0 would miss a snapshot when one save adds several events.
+- Two writers with the same version can fail on the key of either table. Both mean a version conflict and are repeated the same way.
+
+Checked by hand. After the price in a snapshot was set to 0, the next reading gave a session with price 0. After the snapshots were deleted, the price was 1.89 again. Gateway was killed with kill -9 while the simulator was charging. After a new start the session was completed as one session.
+
+Cost.
+- A wrong snapshot is not repaired by itself. The next snapshots copy the error until somebody deletes them.
+- After a fix in Apply the old snapshots keep the old result and have to be deleted.
+- A new field has to be added in three places, and the compiler does not notice a missing one in Replay.
+- Reading a session takes three queries. For a short session this is slower than before.
+- For one station the gain is small. It matters with long sessions and many stations.
+- Old snapshots are never deleted, about 7 rows per hour of charging.
+- A start whose reply was lost in a crash still gets CONCURRENT_TX (5.5).

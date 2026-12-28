@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-5.3 is done. A session is built from its events every time it is read. The ChargingSessions table is only used to find the session and to search by status. Next is 5.4: snapshots, and recovery after a Gateway restart.
+5.4 is done. A snapshot of the session is saved every 50 events, and a session is read from the last snapshot plus the newer events. After a Gateway crash in the middle of charging the same session goes on. Next is 5.5: idempotency, a repeated StartTransaction.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -15,6 +15,7 @@
 - [x] 5.1 Event sourcing: list of session events, SessionEvents table (decision 13)
 - [x] 5.2 Events are saved with the session, session version, retry after a version conflict (decision 14)
 - [x] 5.3 The session is rebuilt from its events on every read (decision 15)
+- [x] 5.4 Snapshots every 50 events, recovery after a Gateway restart (decision 16)
 
 ## Where things are
 
@@ -44,7 +45,9 @@ Event store
 - ChargingSession changes its fields only in Apply. Raise is for a new event: Apply plus NewEvents. Replay is for stored events: Apply only. A new event type needs a case in Apply.
 - SessionEventSerializer turns an event into a row and back. A new event type must be added to its dictionary.
 - ChargingSessionRepository saves the session row and the events in one transaction and throws SessionVersionConflictException when the version is taken.
-- FindByTransactionAsync takes only the id from ChargingSessions, then reads the events by Version and calls ChargingSession.Replay.
+- FindByTransactionAsync takes only the id from ChargingSessions, then reads the last snapshot and the events after it, and calls ChargingSession.Replay. Without a snapshot it reads all events.
+- SessionSnapshot is a record in Domain, made by ChargingSession.ToSnapshot. StoredSessionSnapshot is the table row, SessionSnapshotSerializer turns one into the other. The key is (SessionId, Version).
+- A new field in ChargingSession has to be added in three places: SessionSnapshot, ToSnapshot and Replay from a snapshot. Then delete the old snapshots.
 - A session row without events cannot be read any more. Delete old test sessions.
 
 Contract
@@ -82,7 +85,7 @@ Expected replies: 2 is ACCEPTED, 3 to 7 are empty, 8 and 9 are INVALID_REQUEST. 
 
 Clean the sessions:
 ```
-docker compose exec postgres psql -U voltgrid -d voltgrid -c 'delete from "SessionEvents"; delete from "ChargingSessions";'
+docker compose exec postgres psql -U voltgrid -d voltgrid -c 'delete from "SessionSnapshots"; delete from "SessionEvents"; delete from "ChargingSessions";'
 ```
 
 Look at the sessions:
@@ -124,6 +127,35 @@ docker compose exec -T postgres psql -U voltgrid -d voltgrid -c 'select "MeterSt
 ```
 MeterStartWh is 1000 again, PricePerKwh is 1.89, Status is 2 and Version is 3.
 
+Snapshots. Clean the sessions, then send a start and 59 readings:
+```
+{
+  echo '{"messageId": "1", "bootNotification": {"model": "Pro", "serialNumber": "456", "firmwareVersion": "1.0.5"}}'
+  echo '{"messageId": "2", "startTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000201", "connectorNumber": 1, "idTag": "01A1B2C3D4", "meterStartWh": "1000", "startTime": "2026-12-28T16:00:00Z"}}'
+  for i in $(seq 1 59); do
+    printf '{"messageId": "m%d", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000201", "meterWh": "%d", "timestamp": "2026-12-28T16:%02d:00Z"}}\n' $i $((1000 + i * 10)) $i
+  done
+} | vg ST-002
+docker compose exec -T postgres psql -U voltgrid -d voltgrid -c 'select "Version", "State" from "SessionSnapshots";'
+```
+There are 60 events and one snapshot with Version 50. No snapshot usually means that Gateway still runs the old build.
+
+A broken snapshot. Set the price in it to 0:
+```
+docker compose exec -T postgres psql -U voltgrid -d voltgrid -c "update \"SessionSnapshots\" set \"State\" = jsonb_set(\"State\", '{PricePerKwh}', '0');"
+```
+Send one more reading. PricePerKwh in ChargingSessions becomes 0, so the session was read from the snapshot. Now delete the snapshots and send another reading:
+```
+docker compose exec -T postgres psql -U voltgrid -d voltgrid -c 'delete from "SessionSnapshots";'
+```
+PricePerKwh is 1.89 again.
+
+Gateway crash in the middle of a session. Clean the sessions, start Gateway and the simulator, wait for two meter lines in the simulator log and kill Gateway:
+```
+kill -9 $(lsof -ti tcp:5205 -sTCP:LISTEN)
+```
+Start Gateway again after about 10 s. The simulator reconnects without a boot and goes on with the readings. In the end there is one Completed session, the versions have no gaps, and RecordedAt shows the pause.
+
 Database down between two messages:
 ```
 { echo '<msg 1>'; sleep 2; docker compose stop postgres >/dev/null 2>&1; echo '<msg 2>'; } | vg ST-002
@@ -133,7 +165,7 @@ docker compose up -d --wait postgres
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
 ## Next
-5.4 in a new chat. Snapshots, so a long session does not read all its events for every message. Then restart Gateway in the middle of a session and check that nothing is lost.
+5.5 in a new chat. A StartTransaction sent again after a lost reply must get ACCEPTED and must not create a second session. The items marked 5.5 below belong there.
 
 ## Technical debt
 Repo and build
@@ -165,6 +197,7 @@ By stage
 - 5.5: a meter reading or a conflicting stop repeated after a lost reply writes a second event
 - 5.5 / 9.4: two starts at the same moment can both pass the checks. Partial unique index for one active session per connector and per tag, lock on the connector
 - 6.1: decide what to do with a reading that arrives after the stop
+- 6.1: new fields in ChargingSession make old snapshots unreadable. Delete them in the same migration
 - 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and only their readings show how much was used
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
 - 9.3: move the simulator transport (SendAsync, lock, message ids) into its own class together with the read loop
