@@ -11,7 +11,9 @@ public static class SessionEventSerializer
         ["SessionStarted"] = typeof(SessionStarted),
         ["MeterRecorded"] = typeof(MeterRecorded),
         ["SessionStopped"] = typeof(SessionStopped),
-        ["ConflictingStopReceived"] = typeof(ConflictingStopReceived)
+        ["ConflictingStopReceived"] = typeof(ConflictingStopReceived),
+        ["ConflictingStopReceived"] = typeof(ConflictingStopReceived),
+        ["CostCalculated"] = typeof(CostCalculated)
     };
 
     private static readonly Dictionary<Type, string> NamesByType =

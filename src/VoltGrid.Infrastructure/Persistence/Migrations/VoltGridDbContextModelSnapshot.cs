@@ -31,6 +31,15 @@ namespace VoltGrid.Infrastructure.Persistence.Migrations
                     b.Property<int>("ConnectorNumber")
                         .HasColumnType("integer");
 
+                    b.Property<decimal?>("Cost")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
                     b.Property<DateTimeOffset?>("EndTime")
                         .HasColumnType("timestamp with time zone");
 

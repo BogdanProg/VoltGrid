@@ -84,8 +84,8 @@ public class ChargingSession
 
     public SessionSnapshot ToSnapshot() => new(
         Id, Version, StationId, ConnectorNumber, TransactionId, RfidTagId, TariffId,
-        PricePerKwh, MaxPowerWatts, MeterStartWh, StartTime, MeterStopWh, EndTime,
-        UsedWh, LastMeterWh, LastMeterAt, Status);
+        PricePerKwh, Currency, MaxPowerWatts, MeterStartWh, StartTime, MeterStopWh, EndTime,
+        UsedWh, Cost, LastMeterWh, LastMeterAt, Status);
 
     public static ChargingSession Replay(SessionSnapshot snapshot, IReadOnlyList<SessionEvent> newerEvents)
     {
@@ -99,12 +99,14 @@ public class ChargingSession
             RfidTagId = snapshot.RfidTagId,
             TariffId = snapshot.TariffId,
             PricePerKwh = snapshot.PricePerKwh,
+            Currency = snapshot.Currency,
             MaxPowerWatts = snapshot.MaxPowerWatts,
             MeterStartWh = snapshot.MeterStartWh,
             StartTime = snapshot.StartTime,
             MeterStopWh = snapshot.MeterStopWh,
             EndTime = snapshot.EndTime,
             UsedWh = snapshot.UsedWh,
+            Cost = snapshot.Cost,
             LastMeterWh = snapshot.LastMeterWh,
             LastMeterAt = snapshot.LastMeterAt,
             Status = snapshot.Status

@@ -18,12 +18,16 @@ public class ChargingSessionConfiguration: IEntityTypeConfiguration<ChargingSess
             .HasMaxLength(20);
         builder.Property(c => c.PricePerKwh)
             .HasPrecision(10, 4);
+        builder.Property(c => c.Currency)
+            .HasMaxLength(3);
         builder.Property(c => c.MeterStartWh)
             .HasPrecision(15, 3);
         builder.Property(c => c.MeterStopWh)
             .HasPrecision(15, 3);
         builder.Property(c => c.UsedWh)
             .HasPrecision(15, 3);
+        builder.Property(c => c.Cost)
+            .HasPrecision(10, 2);
         builder.HasOne<Connector>()
             .WithMany()
             .HasForeignKey(s => new { s.StationId, s.ConnectorNumber })
