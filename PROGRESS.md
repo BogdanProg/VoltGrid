@@ -47,7 +47,7 @@ Used energy
 - ChargingSession.CountUsage does all the counting. Apply calls it for MeterRecorded while the session is active and for SessionStopped.
 - LastMeterWh and LastMeterAt are the last counted reading. A skipped reading does not change them.
 - MaxPowerWatts is copied from the connector at the start and stored in SessionStarted, the same way as the price.
-- UsedWh is a column, the other three fields MaxPowerWatts, LastMeterWh and LastMeterAt in ChargingSessions. The other three fields are ignored in ChargingSessionConfiguration and live in the events and the snapshot.
+- UsedWh is a column in ChargingSessions. MaxPowerWatts, LastMeterWh and LastMeterAt are ignored in ChargingSessionConfiguration and live in the events and the snapshot.
 - MeterStopWh minus MeterStartWh is not the used energy. Take UsedWh.
 
 Cost
