@@ -25,6 +25,8 @@ public class ChargingSession
     
     public decimal PricePerKwh { get; private set; }
     
+    public string Currency { get; private set; } = null!;
+    
     public int MaxPowerWatts { get; private set; }
     
     public decimal MeterStartWh { get; private set; }
@@ -53,6 +55,7 @@ public class ChargingSession
         string rfidTagId,
         Guid tariffId,
         decimal pricePerKwh,
+        string currency,
         int maxPowerWatts,
         decimal meterStartWh,
         DateTimeOffset at)
@@ -61,7 +64,7 @@ public class ChargingSession
 
         session.Raise(new SessionStarted(
             Guid.CreateVersion7(), stationId, connectorNumber, transactionId, rfidTagId,
-            tariffId, pricePerKwh, maxPowerWatts, meterStartWh, ToStoredPrecision(at)));
+            tariffId, pricePerKwh, currency, maxPowerWatts, meterStartWh, ToStoredPrecision(at)));
 
         return session;
     }
@@ -129,7 +132,6 @@ public class ChargingSession
                 return FinishOutcome.AlreadyFinished;
 
             Raise(new ConflictingStopReceived(meterStopWh, endTime));
-            Raise(new CostCalculated(UsedWh, CalculateCost()));
             return FinishOutcome.ConflictingStop;
         }
 
@@ -137,6 +139,7 @@ public class ChargingSession
             throw new InvalidOperationException($"Cannot finish a charging session in status {Status}.");
 
         Raise(new SessionStopped(meterStopWh, endTime));
+        Raise(new CostCalculated(UsedWh, CalculateCost()));
         return FinishOutcome.Finished;
     }
 
@@ -171,6 +174,7 @@ public class ChargingSession
                 RfidTagId = started.RfidTagId;
                 TariffId = started.TariffId;
                 PricePerKwh = started.PricePerKwh;
+                Currency = started.Currency;
                 MaxPowerWatts = started.MaxPowerWatts;
                 MeterStartWh = started.MeterStartWh;
                 StartTime = started.StartedAt;
@@ -230,7 +234,8 @@ public class ChargingSession
 
     private decimal MaxPossibleWh(TimeSpan elapsed) =>
         MaxPowerWatts * PowerTolerance * elapsed.Ticks / TimeSpan.TicksPerHour;
-    
+
+    // Half a grosz goes up: by default Math.Round turns 0.945 into 0.94
     private decimal CalculateCost() =>
         Math.Round(UsedWh * PricePerKwh / 1000m, 2, MidpointRounding.AwayFromZero);
 }

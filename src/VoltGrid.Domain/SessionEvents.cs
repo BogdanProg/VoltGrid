@@ -10,6 +10,7 @@ public sealed record SessionStarted(
     string RfidTagId,
     Guid TariffId,
     decimal PricePerKwh,
+    string Currency,
     int MaxPowerWatts,
     decimal MeterStartWh,
     DateTimeOffset StartedAt) : SessionEvent;

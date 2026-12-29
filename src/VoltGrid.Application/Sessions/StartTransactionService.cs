@@ -52,6 +52,7 @@ public class StartTransactionService
             rfidTagId: authorization.TagId,
             tariffId: tariff.Id,
             pricePerKwh: tariff.PricePerKwh,
+            currency: tariff.Currency,
             maxPowerWatts: connector.MaxPowerWatts,
             meterStartWh: command.MeterStartWh,
             at: command.StartTime);
