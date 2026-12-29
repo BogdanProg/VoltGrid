@@ -334,3 +334,35 @@ Cost.
 - The index names are written in the repository. After a rename a repeat would be answered with RETRY_LATER.
 - A company tag cannot charge two cars at once. Every driver needs his own tag.
 - Decisions 11, 12, 14 and 16 mention these problems as open. They are closed here, except the repeated reading and the repeated conflicting stop.
+
+## 18. Used energy is the sum of meter deltas, not stop minus start
+Stage 6.1, 2026-12-29
+
+Domain. ChargingSession compares every reading with the last counted one and adds the difference to UsedWh. The stop is counted the same way. CountUsage has three rules.
+- A reading that is not newer than the last one is skipped.
+- A smaller value means the meter was reset and counts from 0 again, so the whole value is added.
+- If the difference is more than the connector can deliver in that time, plus 20 percent, the reading is skipped and the last good one stays.
+
+After the stop readings are only stored. All values are decimal. MaxPowerWatts is copied into SessionStarted at the start.
+
+Infrastructure. UsedWh is a new column in ChargingSessions, numeric(15,3). The last reading and the power limit are kept only in the events and the snapshot. The migration deletes old snapshots because they do not have the new fields.
+
+Why.
+- With a start of 14000 and a stop of 3000 after a reset, stop minus start gives -11000. The energy before the reset is known only from the readings in between.
+- The time is checked first. Otherwise a late 14500 after 15000 would look like a reset and add 14500 Wh.
+- The power limit separates a reset from a broken reading. Without it 14990 after 15000 would add 14990 Wh, about 28 zl the driver never used.
+- The 20 percent is needed because three phases of 32 A at 230 V are 22080 W, more than the rated 22000. Without the margin an hour of full load counted 122 Wh instead of 22080.
+- A broken reading must not become the last one. After 900000 every normal reading would look like a reset.
+- The event keeps what the meter said and the difference is computed in Apply. If the rule turns out wrong, the events give the right answer after a fix.
+- The power limit is in the event because a replay sees only events. A later change of the connector must not change an old session.
+- 3500 Wh at 1.89 is exactly 6.615, so 6.62. With double it is 6.614999 and becomes 6.61.
+
+Not done on purpose.
+- Skipping a repeated reading before it is stored. It adds nothing to UsedWh, it is only one more event.
+
+Cost.
+- Energy between the last reading and a reset is lost, up to 10 s of charging. The driver does not pay for it.
+- If the station clock goes back after a restart, its readings look old and are skipped, even the stop. BootNotificationResponse sends the right time, so the station should correct its clock.
+- After a long gap the limit is high. An hour offline allows 26400 Wh, so a broken reading can pass as a reset.
+- A skipped reading leaves no trace in the log yet.
+- Sessions stored before this stage have no MaxPowerWatts and cannot be read. The test sessions were deleted. In production an old event would get a default value when it is read.

@@ -1,8 +1,7 @@
 # PROGRESS
 
 ## Current stage
-5.5 is done, and stage 5 with it. A StartTransaction sent again gets ACCEPTED and does not create a second session, also when both copies arrive at the same moment. A tag can have only one active session. Next is 6.1: meter deltas, meter reset, decimal.
-
+6.1 is done. The session counts used energy from every meter reading, so the result is right also after the station meter starts again from zero. Late readings and readings that the connector could not deliver are skipped. Next is 6.2: tariffs and the cost of a session.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -18,6 +17,7 @@
 - [x] 5.3 The session is rebuilt from its events on every read (decision 15)
 - [x] 5.4 Snapshots every 50 events, recovery after a Gateway restart (decision 16)
 - [x] 5.5 Idempotent StartTransaction, one active session per tag (decision 17)
+- [x] 6.1 Used energy from meter deltas, meter reset, power limit (decision 18)
 
 ## Where things are
 
@@ -41,6 +41,13 @@ Application and Infrastructure
 - Two unique indexes on ChargingSessions stop simultaneous starts: (StationId, TransactionId), and RfidTagId among active sessions only. The repository turns them into DuplicateTransactionException and TagAlreadyChargingException. The index names are written in ChargingSessionRepository, so renaming an index means changing them there.
 - StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves when there is a new event. RecordMeterService does the same with ChargingSession.RecordMeter. Both read the session again after a version conflict, three attempts at most.
 - Ports live in Application, repositories in Infrastructure. Every call gets a short-lived DbContext from the factory, so UpdateAsync saves a detached session with Update.
+
+Used energy
+- ChargingSession.CountUsage does all the counting. Apply calls it for MeterRecorded while the session is active and for SessionStopped.
+- LastMeterWh and LastMeterAt are the last counted reading. A skipped reading does not change them.
+- MaxPowerWatts is copied from the connector at the start and stored in SessionStarted, the same way as the price.
+- UsedWh is the only new column in ChargingSessions. The other three fields are ignored in ChargingSessionConfiguration and live in the events and the snapshot.
+- MeterStopWh minus MeterStartWh is not the used energy. Take UsedWh.
 
 Event store
 - Events are records in Domain/SessionEvents.cs: SessionStarted, MeterRecorded, SessionStopped, ConflictingStopReceived.
@@ -93,13 +100,26 @@ docker compose exec postgres psql -U voltgrid -d voltgrid -c 'delete from "Sessi
 
 Look at the sessions:
 ```
-docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "StationId", "MeterStartWh", "MeterStopWh", "MeterStopWh" - "MeterStartWh" as "UsedWh", "Status" from "ChargingSessions";'
+docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "StationId", "MeterStartWh", "MeterStopWh", "UsedWh", "Status", "Version" from "ChargingSessions";'
 ```
 
 Look at the events:
 ```
 docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "Version", "EventType", "Payload" from "SessionEvents" order by "SessionId", "Version";'
 ```
+
+A meter reset and a glitch. Clean the sessions, then:
+```
+vg ST-002 <<'EOF'
+{"messageId": "1", "bootNotification": {"model": "Pro", "serialNumber": "456", "firmwareVersion": "1.0.5"}}
+{"messageId": "2", "startTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "connectorNumber": 1, "idTag": "01A1B2C3D4", "meterStartWh": "14000", "startTime": "2026-12-29T16:00:00Z"}}
+{"messageId": "3", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterWh": "15000", "timestamp": "2026-12-29T16:05:00Z"}}
+{"messageId": "4", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterWh": "900000", "timestamp": "2026-12-29T16:05:10Z"}}
+{"messageId": "5", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterWh": "500", "timestamp": "2026-12-29T16:07:00Z"}}
+{"messageId": "6", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterStopWh": "3000", "stopTime": "2026-12-29T16:15:00Z"}}
+EOF
+```
+4 is a glitch and is skipped, 5 is the first reading after a reset. UsedWh is 4000, which is 1000 + 500 + 2500. Version is 5, so all five events are stored, the glitch too.
 
 Version conflict. Clean the sessions, send only messages 1 and 2, then paste the whole block. psql takes version 2 and keeps it for 10 s, the stop from Gateway has to wait and try again:
 ```
@@ -196,7 +216,7 @@ docker compose up -d --wait postgres
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
 ## Next
-6.1 in a new chat. The items marked 6.1 below belong there.
+6.2 in a new chat. The item marked 6.2 below belongs there.
 
 ## Technical debt
 Repo and build
@@ -215,6 +235,8 @@ Contract and Gateway
 - Start and stop data checks live in the Gateway handlers. Move them to Application if a second entry point appears
 - StopTransaction has no reason (cable pulled, power lost). Add it for disputes and analytics
 - ErrorReply is copied into every handler
+- A skipped reading is silent, Gateway logs it as recorded. Log a Warning, also for a reading after the stop that is higher than MeterStopWh
+- A connector with MaxPowerWatts 0 would count no energy at all. Do not allow 0
 - The retry after a version conflict is copied in two services. Move it to one place with the third copy
 
 Simulator
@@ -223,9 +245,7 @@ Simulator
 - Meter readings during an outage are dropped. A real station queues them
 
 By stage
-- 6.1: decide what to do with a reading that arrives after the stop
-- 6.1: a reading sent again after a lost reply writes a second MeterRecorded. It does not change the money. When the session keeps its last reading, the same value and time can be skipped
-- 6.1: new fields in ChargingSession make old snapshots unreadable. Delete them in the same migration
+- 6.2: decide where the final cost is stored. A later fix in CountUsage must not change a bill that was already issued
 - 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and only their readings show how much was used
 - 8.4 / 9.4: the server does not refuse a second active session on one connector. A unique index would block the connector for every driver when an old session hangs, so close hung sessions first
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
