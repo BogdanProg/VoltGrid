@@ -360,9 +360,36 @@ Why.
 Not done on purpose.
 - Skipping a repeated reading before it is stored. It adds nothing to UsedWh, it is only one more event.
 
+Checked by hand. Start 14000, readings 15000, 900000 and 500, stop 3000 gave UsedWh 4000.
+
 Cost.
 - Energy between the last reading and a reset is lost, up to 10 s of charging. The driver does not pay for it.
 - If the station clock goes back after a restart, its readings look old and are skipped, even the stop. BootNotificationResponse sends the right time, so the station should correct its clock.
 - After a long gap the limit is high. An hour offline allows 26400 Wh, so a broken reading can pass as a reset.
 - A skipped reading leaves no trace in the log yet.
 - Sessions stored before this stage have no MaxPowerWatts and cannot be read. The test sessions were deleted. In production an old event would get a default value when it is read.
+- 
+## 19. The cost is counted once at the stop and kept as an event
+Stage 6.2, 2026-12-29
+
+Domain. ChargingSession.Finish raises SessionStopped and then CostCalculated with the used energy and the cost. The cost is UsedWh times the price per kWh, rounded once to 2 decimals. A repeated or a different stop does not change it. Currency is copied into SessionStarted next to the price.
+
+Infrastructure. Cost and Currency are new columns in ChargingSessions and new fields in the snapshot. Cost is empty while the session is active.
+
+Why.
+- UsedWh is counted again on every replay, so a fix in CountUsage changes it. A bill that was already issued must not change by itself, so replay takes the amount from the event.
+- In a test the 20 percent margin was removed after the stop. Counted again, the bill went from 41.73 to 0.23. With the event it stayed 41.73.
+- The stop is what the station said and the cost is our decision, so these are two events. They are saved together.
+- A later change of the price or the currency in the tariff must not touch a session that has already started.
+- Rounding every reading adds up. An hour at 11 kW would cost 21.60 instead of 20.41.
+- Math.Round turns 0.945 into 0.94 by default. Polish invoices round it up to 0.95.
+
+Checked by hand. A session with a glitch, a meter reset, a repeated stop and a different stop ended with UsedWh 4000, Cost 7.56 PLN and Version 7.
+
+Not done on purpose.
+- Correcting an issued cost. It would be a new event with the difference, like a credit note. Back to it at 12.4.
+- Fees for time or for the start of a session. The plan has only a price per kWh.
+
+Cost.
+- Sessions stored before this stage have no Currency and cannot be read. The test sessions were deleted.
+- Nothing says whether the price is net or gross. It has to be decided before the invoices at 12.4.

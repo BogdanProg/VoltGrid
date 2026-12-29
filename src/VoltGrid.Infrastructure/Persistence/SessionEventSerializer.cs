@@ -12,7 +12,6 @@ public static class SessionEventSerializer
         ["MeterRecorded"] = typeof(MeterRecorded),
         ["SessionStopped"] = typeof(SessionStopped),
         ["ConflictingStopReceived"] = typeof(ConflictingStopReceived),
-        ["ConflictingStopReceived"] = typeof(ConflictingStopReceived),
         ["CostCalculated"] = typeof(CostCalculated)
     };
 

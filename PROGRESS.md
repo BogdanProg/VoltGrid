@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-6.1 is done. The session counts used energy from every meter reading, so the result is right also after the station meter starts again from zero. Late readings and readings that the connector could not deliver are skipped. Next is 6.2: tariffs and the cost of a session.
+6.2 is done and the MVP is ready. A session ends with the right cost in the currency of its tariff. The amount is kept as an event and does not change later. Next is 7.1: Kafka.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -18,6 +18,7 @@
 - [x] 5.4 Snapshots every 50 events, recovery after a Gateway restart (decision 16)
 - [x] 5.5 Idempotent StartTransaction, one active session per tag (decision 17)
 - [x] 6.1 Used energy from meter deltas, meter reset, power limit (decision 18)
+- [x] 6.2 Cost of a session, counted once at the stop (decision 19)
 
 ## Where things are
 
@@ -46,11 +47,15 @@ Used energy
 - ChargingSession.CountUsage does all the counting. Apply calls it for MeterRecorded while the session is active and for SessionStopped.
 - LastMeterWh and LastMeterAt are the last counted reading. A skipped reading does not change them.
 - MaxPowerWatts is copied from the connector at the start and stored in SessionStarted, the same way as the price.
-- UsedWh is the only new column in ChargingSessions. The other three fields are ignored in ChargingSessionConfiguration and live in the events and the snapshot.
+- UsedWh is a column, the other three fields MaxPowerWatts, LastMeterWh and LastMeterAt in ChargingSessions. The other three fields are ignored in ChargingSessionConfiguration and live in the events and the snapshot.
 - MeterStopWh minus MeterStartWh is not the used energy. Take UsedWh.
 
+Cost
+- Finish raises CostCalculated right after SessionStopped. Nothing else counts money.
+- Currency is copied from the tariff at the start, the same way as the price.
+
 Event store
-- Events are records in Domain/SessionEvents.cs: SessionStarted, MeterRecorded, SessionStopped, ConflictingStopReceived.
+- Events are records in Domain/SessionEvents.cs: SessionStarted, MeterRecorded, SessionStopped, CostCalculated, ConflictingStopReceived.
 - StoredSessionEvent is the table row and lives in Infrastructure. The key is (SessionId, Version).
 - ChargingSession changes its fields only in Apply. Raise is for a new event: Apply plus NewEvents. Replay is for stored events: Apply only. A new event type needs a case in Apply.
 - SessionEventSerializer turns an event into a row and back. A new event type must be added to its dictionary.
@@ -91,7 +96,7 @@ vg ST-002 <<'EOF'
 EOF
 ```
 
-Expected replies: 2 is ACCEPTED, 3 to 7 are empty, 8 and 9 are INVALID_REQUEST. In the Gateway log 4 is Finished, 5 is AlreadyFinished, 6 is a Warning about a conflict, 7 is a Warning about an unknown session. In the database there is one Completed session with MeterStopWh 2000, not 2100, and Version 4. The events are SessionStarted, MeterRecorded 1500, SessionStopped 2000, ConflictingStopReceived 2100.
+Expected replies: 2 is ACCEPTED, 3 to 7 are empty, 8 and 9 are INVALID_REQUEST. In the Gateway log 4 is Finished, 5 is AlreadyFinished, 6 is a Warning about a conflict, 7 is a Warning about an unknown session. In the database there is one Completed session with MeterStopWh 2000, not 2100, and Version 5. The events are SessionStarted, MeterRecorded 1500, SessionStopped 2000, CostCalculated 1.89, ConflictingStopReceived 2100.
 
 Clean the sessions:
 ```
@@ -100,7 +105,7 @@ docker compose exec postgres psql -U voltgrid -d voltgrid -c 'delete from "Sessi
 
 Look at the sessions:
 ```
-docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "StationId", "MeterStartWh", "MeterStopWh", "UsedWh", "Status", "Version" from "ChargingSessions";'
+docker compose exec postgres psql -U voltgrid -d voltgrid -c 'select "StationId", "MeterStartWh", "MeterStopWh", "UsedWh", "Cost", "Currency", "Status", "Version" from "ChargingSessions";'
 ```
 
 Look at the events:
@@ -117,9 +122,11 @@ vg ST-002 <<'EOF'
 {"messageId": "4", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterWh": "900000", "timestamp": "2026-12-29T16:05:10Z"}}
 {"messageId": "5", "meterValues": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterWh": "500", "timestamp": "2026-12-29T16:07:00Z"}}
 {"messageId": "6", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterStopWh": "3000", "stopTime": "2026-12-29T16:15:00Z"}}
+{"messageId": "7", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterStopWh": "3000", "stopTime": "2026-12-29T16:15:00Z"}}
+{"messageId": "8", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterStopWh": "3500", "stopTime": "2026-12-29T16:15:00Z"}}
 EOF
 ```
-4 is a glitch and is skipped, 5 is the first reading after a reset. UsedWh is 4000, which is 1000 + 500 + 2500. Version is 5, so all five events are stored, the glitch too.
+4 is a glitch and is skipped, 5 is the first reading after a reset, 7 is a repeated stop, 8 is a different stop. UsedWh is 4000, which is 1000 + 500 + 2500. Cost is 7.56 PLN and Version is 7., so all five events are stored, the glitch too.
 
 Version conflict. Clean the sessions, send only messages 1 and 2, then paste the whole block. psql takes version 2 and keeps it for 10 s, the stop from Gateway has to wait and try again:
 ```
@@ -148,7 +155,7 @@ Send messages 1 and 4 and look at the row:
 ```
 docker compose exec -T postgres psql -U voltgrid -d voltgrid -c 'select "MeterStartWh", "MeterStopWh", "PricePerKwh", "Status", "Version" from "ChargingSessions";'
 ```
-MeterStartWh is 1000 again, PricePerKwh is 1.89, Status is 2 and Version is 3.
+MeterStartWh is 1000 again, PricePerKwh is 1.89, Status is 2 and Version is 4.
 
 Snapshots. Clean the sessions, then send a start and 59 readings:
 ```
@@ -216,7 +223,7 @@ docker compose up -d --wait postgres
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
 ## Next
-6.2 in a new chat. The item marked 6.2 below belongs there.
+7.1 in a new chat: Kafka topics, partitions, the stationId key and consumer groups.
 
 ## Technical debt
 Repo and build
@@ -238,6 +245,7 @@ Contract and Gateway
 - A skipped reading is silent, Gateway logs it as recorded. Log a Warning, also for a reading after the stop that is higher than MeterStopWh
 - A connector with MaxPowerWatts 0 would count no energy at all. Do not allow 0
 - The retry after a version conflict is copied in two services. Move it to one place with the third copy
+- A tariff has only a price per kWh. Real ones can also charge for time and for the start
 
 Simulator
 - RETRY_LATER on a start or a stop is retried forever. A real station gives up after a timeout
@@ -245,7 +253,7 @@ Simulator
 - Meter readings during an outage are dropped. A real station queues them
 
 By stage
-- 6.2: decide where the final cost is stored. A later fix in CountUsage must not change a bill that was already issued
+- 12.4: decide if the tariff price is net or gross. Correct an issued cost with a new event, like a credit note
 - 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and only their readings show how much was used
 - 8.4 / 9.4: the server does not refuse a second active session on one connector. A unique index would block the connector for every driver when an old session hangs, so close hung sessions first
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
