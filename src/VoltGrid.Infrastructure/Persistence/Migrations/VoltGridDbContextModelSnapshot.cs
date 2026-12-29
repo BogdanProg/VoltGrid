@@ -81,7 +81,8 @@ namespace VoltGrid.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("StationId", "ConnectorNumber");
 
-                    b.HasIndex("StationId", "TransactionId");
+                    b.HasIndex("StationId", "TransactionId")
+                        .IsUnique();
 
                     b.ToTable("ChargingSessions");
                 });
