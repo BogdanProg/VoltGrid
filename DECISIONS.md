@@ -305,3 +305,32 @@ Cost.
 - For one station the gain is small. It matters with long sessions and many stations.
 - Old snapshots are never deleted, about 7 rows per hour of charging.
 - A start whose reply was lost in a crash still gets CONCURRENT_TX (5.5).
+
+## 17. A repeated StartTransaction does not create a second session
+Stage 5.5, 2026-12-29
+
+Application. StartTransactionService looks for a session with the same station and transaction id before any other check. The same connector, tag, start meter and start time mean a repeat, and it gets ACCEPTED without writing anything. Different data with the same id gets INVALID_REQUEST and a Warning.
+
+Infrastructure. ChargingSessions has two unique indexes. One is on (StationId, TransactionId). The other is on RfidTagId and covers only rows with Status Active. The repository turns a violation into DuplicateTransactionException or TagAlreadyChargingException. After either of them the service looks for the repeat once more and then answers.
+
+Why.
+- A lost reply is common on a mobile link. Before this the driver got CONCURRENT_TX because of his own session and could not charge.
+- The station creates transaction_id once per start and keeps it for every retry. The tag is not enough, the same driver can start a new session later.
+- The lookup comes first because the tag or the tariff can change between the first start and the repeat. The session already exists and must get the same answer.
+- A repeat of a completed session is also ACCEPTED. A new charge always has a new id.
+- Two copies can be processed at the same moment, from the old stream and the new one. An if cannot see a row that is not written yet. The database is shared by all Gateway instances, so it has the last word.
+- The tag cannot be unique in the whole table. Completed sessions stay there and a tag could charge only once.
+- The check for an active session stays. It gives a clean answer in the normal case, the index is only for the race.
+- The same start sent twice breaks both indexes and Postgres reports only one of them. So the repeat is looked for after both exceptions.
+
+Not done on purpose.
+- One active session per connector. An old session that hangs after a station restart would block the connector for every driver. Without the rule the money is still right, because readings and stops go by transaction id. Back to it at 8.4 and 9.4.
+- Skipping a repeated meter reading. The meter is cumulative, so the same reading twice adds no energy. To notice it the session would have to keep the last reading, and 6.1 will probably need that anyway.
+- Skipping a repeated conflicting stop. It adds one more line for a dispute and changes nothing else.
+
+Cost.
+- A new start makes one more query.
+- EF logs a handled duplicate as an error.
+- The index names are written in the repository. After a rename a repeat would be answered with RETRY_LATER.
+- A company tag cannot charge two cars at once. Every driver needs his own tag.
+- Decisions 11, 12, 14 and 16 mention these problems as open. They are closed here, except the repeated reading and the repeated conflicting stop.

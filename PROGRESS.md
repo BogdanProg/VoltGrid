@@ -1,7 +1,8 @@
 # PROGRESS
 
 ## Current stage
-5.4 is done. A snapshot of the session is saved every 50 events, and a session is read from the last snapshot plus the newer events. After a Gateway crash in the middle of charging the same session goes on. Next is 5.5: idempotency, a repeated StartTransaction.
+5.5 is done, and stage 5 with it. A StartTransaction sent again gets ACCEPTED and does not create a second session, also when both copies arrive at the same moment. A tag can have only one active session. Next is 6.1: meter deltas, meter reset, decimal.
+
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -16,6 +17,7 @@
 - [x] 5.2 Events are saved with the session, session version, retry after a version conflict (decision 14)
 - [x] 5.3 The session is rebuilt from its events on every read (decision 15)
 - [x] 5.4 Snapshots every 50 events, recovery after a Gateway restart (decision 16)
+- [x] 5.5 Idempotent StartTransaction, one active session per tag (decision 17)
 
 ## Where things are
 
@@ -35,7 +37,8 @@ Gateway
 
 Application and Infrastructure
 - AuthorizationService returns the decision together with the normalised tag id.
-- StartTransactionService checks connector, tariff, tag and an active session for the tag, in that order. Then ChargingSession.Start and save.
+- StartTransactionService first looks for a session with the same station and transaction id. Found with the same data it is AlreadyStarted, with different data ConflictingStart. Then it checks connector, tariff, tag and an active session for the tag, in that order. Then ChargingSession.Start and save.
+- Two unique indexes on ChargingSessions stop simultaneous starts: (StationId, TransactionId), and RfidTagId among active sessions only. The repository turns them into DuplicateTransactionException and TagAlreadyChargingException. The index names are written in ChargingSessionRepository, so renaming an index means changing them there.
 - StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves when there is a new event. RecordMeterService does the same with ChargingSession.RecordMeter. Both read the session again after a version conflict, three attempts at most.
 - Ports live in Application, repositories in Infrastructure. Every call gets a short-lived DbContext from the factory, so UpdateAsync saves a detached session with Update.
 
@@ -140,6 +143,34 @@ docker compose exec -T postgres psql -U voltgrid -d voltgrid -c 'select "Version
 ```
 There are 60 events and one snapshot with Version 50. No snapshot usually means that Gateway still runs the old build.
 
+A repeated start. Clean the sessions, then:
+```
+vg ST-002 <<'EOF'
+{"messageId": "1", "bootNotification": {"model": "Pro", "serialNumber": "456", "firmwareVersion": "1.0.5"}}
+{"messageId": "2", "startTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000301", "connectorNumber": 1, "idTag": "01A1B2C3D4", "meterStartWh": "1000", "startTime": "2026-12-28T16:00:00Z"}}
+{"messageId": "3", "startTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000301", "connectorNumber": 1, "idTag": "01a1b2c3d4", "meterStartWh": "1000", "startTime": "2026-12-28T16:00:00Z"}}
+{"messageId": "4", "startTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000301", "connectorNumber": 1, "idTag": "01A1B2C3D4", "meterStartWh": "1200", "startTime": "2026-12-28T16:00:00Z"}}
+EOF
+```
+2 and 3 are ACCEPTED, 4 is INVALID_REQUEST. There is one session with MeterStartWh 1000 and Version 1.
+
+Two starts at the same moment. Keep the session from the check above. psql hides it and inserts it again in a transaction that stays open for 10 s:
+```
+docker compose exec -T postgres psql -U voltgrid -d voltgrid <<'EOF' &
+create temp table s as select * from "ChargingSessions";
+create temp table e as select * from "SessionEvents";
+delete from "SessionEvents";
+delete from "ChargingSessions";
+begin;
+insert into "ChargingSessions" select * from s;
+insert into "SessionEvents" select * from e;
+select pg_sleep(10);
+commit;
+EOF
+sleep 3
+```
+Then send messages 1 and 2 again within the 10 s. The answer waits for the commit and is ACCEPTED, and there is still one session. For the tag rule send a start from ST-001 (model Plus, serial 123) with another transactionId and the same tag instead. It gets CONCURRENT_TX. Both times the Gateway log has one duplicate key error from EF.
+
 A broken snapshot. Set the price in it to 0:
 ```
 docker compose exec -T postgres psql -U voltgrid -d voltgrid -c "update \"SessionSnapshots\" set \"State\" = jsonb_set(\"State\", '{PricePerKwh}', '0');"
@@ -165,7 +196,7 @@ docker compose up -d --wait postgres
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
 ## Next
-5.5 in a new chat. A StartTransaction sent again after a lost reply must get ACCEPTED and must not create a second session. The items marked 5.5 below belong there.
+6.1 in a new chat. The items marked 6.1 below belong there.
 
 ## Technical debt
 Repo and build
@@ -192,13 +223,11 @@ Simulator
 - Meter readings during an outage are dropped. A real station queues them
 
 By stage
-- 5.5: a start repeated after a lost reply gets CONCURRENT_TX instead of ACCEPTED. Fix with transaction_id idempotency
-- 5.5: unique index on (StationId, TransactionId). Until then a reused transaction_id makes the stop lookup throw
-- 5.5: a meter reading or a conflicting stop repeated after a lost reply writes a second event
-- 5.5 / 9.4: two starts at the same moment can both pass the checks. Partial unique index for one active session per connector and per tag, lock on the connector
 - 6.1: decide what to do with a reading that arrives after the stop
+- 6.1: a reading sent again after a lost reply writes a second MeterRecorded. It does not change the money. When the session keeps its last reading, the same value and time can be skipped
 - 6.1: new fields in ChargingSession make old snapshots unreadable. Delete them in the same migration
 - 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and only their readings show how much was used
+- 8.4 / 9.4: the server does not refuse a second active session on one connector. A unique index would block the connector for every driver when an old session hangs, so close hung sessions first
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
 - 9.3: move the simulator transport (SendAsync, lock, message ids) into its own class together with the read loop
 - 9.5: kill -9 skips cleanup in Connect, a Redis registry entry would stay behind (TTL, lease)
