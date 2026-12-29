@@ -2,38 +2,40 @@ namespace VoltGrid.Domain;
 
 public class ChargingSession
 {
+    // Grid voltage can be 10% above nominal, so a full load may exceed the rated power
+    private const decimal PowerTolerance = 1.2m;
+
     private ChargingSession() {}
-    
+
     public Guid Id { get; private set; }
     public DateTimeOffset StartTime { get; private set; }
     public DateTimeOffset? EndTime { get; private set; }
     public string StationId { get; private set; } = null!;
-    public int ConnectorNumber{ get; private set;}
+    public int ConnectorNumber { get; private set; }
     public string TransactionId { get; private set; } = null!;
     public string RfidTagId { get; private set; } = null!;
-    public Guid TariffId { get; private set;}
-    public decimal PricePerKwh{ get; private set;}
-    public decimal MeterStartWh{ get; private set;}
+    public Guid TariffId { get; private set; }
+    public decimal PricePerKwh { get; private set; }
+    public int MaxPowerWatts { get; private set; }
+    public decimal MeterStartWh { get; private set; }
     public decimal? MeterStopWh { get; private set; }
     public decimal UsedWh { get; private set; }
-    
     public decimal LastMeterWh { get; private set; }
-    
     public DateTimeOffset LastMeterAt { get; private set; }
-    
     public ChargingSessionStatus Status { get; private set; }
 
     public int Version { get; private set; }
 
     private readonly List<SessionEvent> _newEvents = [];
     public IReadOnlyList<SessionEvent> NewEvents => _newEvents;
-    
+
     public static ChargingSession Start(string stationId,
         int connectorNumber,
         string transactionId,
         string rfidTagId,
         Guid tariffId,
         decimal pricePerKwh,
+        int maxPowerWatts,
         decimal meterStartWh,
         DateTimeOffset at)
     {
@@ -41,11 +43,11 @@ public class ChargingSession
 
         session.Raise(new SessionStarted(
             Guid.CreateVersion7(), stationId, connectorNumber, transactionId, rfidTagId,
-            tariffId, pricePerKwh, meterStartWh, ToStoredPrecision(at)));
+            tariffId, pricePerKwh, maxPowerWatts, meterStartWh, ToStoredPrecision(at)));
 
         return session;
     }
-    
+
     public static ChargingSession Replay(IReadOnlyList<SessionEvent> events)
     {
         if (events.FirstOrDefault() is not SessionStarted)
@@ -58,11 +60,11 @@ public class ChargingSession
 
         return session;
     }
-    
+
     public SessionSnapshot ToSnapshot() => new(
         Id, Version, StationId, ConnectorNumber, TransactionId, RfidTagId, TariffId,
         PricePerKwh, MeterStartWh, StartTime, MeterStopWh, EndTime, Status);
-    
+
     public static ChargingSession Replay(SessionSnapshot snapshot, IReadOnlyList<SessionEvent> newerEvents)
     {
         var session = new ChargingSession
@@ -87,7 +89,7 @@ public class ChargingSession
 
         return session;
     }
-    
+
     public bool IsSameStart(int connectorNumber, string rfidTagId, decimal meterStartWh, DateTimeOffset at) =>
         ConnectorNumber == connectorNumber
         && RfidTagId == rfidTagId
@@ -109,11 +111,11 @@ public class ChargingSession
 
         if (Status != ChargingSessionStatus.Active)
             throw new InvalidOperationException($"Cannot finish a charging session in status {Status}.");
-        
+
         Raise(new SessionStopped(meterStopWh, endTime));
         return FinishOutcome.Finished;
     }
-    
+
     // Kept even after the stop: a late reading is still a fact
     public void RecordMeter(decimal meterWh, DateTimeOffset at) =>
         Raise(new MeterRecorded(meterWh, ToStoredPrecision(at)));
@@ -125,14 +127,14 @@ public class ChargingSession
         var utc = at.ToUniversalTime();
         return utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerMicrosecond));
     }
-    
+
     private void Raise(SessionEvent sessionEvent)
     {
         Apply(sessionEvent);
         _newEvents.Add(sessionEvent);
     }
 
-// Replay runs this on old events: no checks, no clock, no new ids here
+    // Replay runs this on old events: no checks, no clock, no new ids here
     private void Apply(SessionEvent sessionEvent)
     {
         switch (sessionEvent)
@@ -145,6 +147,7 @@ public class ChargingSession
                 RfidTagId = started.RfidTagId;
                 TariffId = started.TariffId;
                 PricePerKwh = started.PricePerKwh;
+                MaxPowerWatts = started.MaxPowerWatts;
                 MeterStartWh = started.MeterStartWh;
                 StartTime = started.StartedAt;
                 Status = ChargingSessionStatus.Active;
@@ -172,11 +175,10 @@ public class ChargingSession
                 throw new InvalidOperationException(
                     $"Session event {sessionEvent.GetType().Name} is not handled.");
         }
-        
-        
 
         Version++;
     }
+
     private void CountUsage(decimal meterWh, DateTimeOffset at)
     {
         // Late or repeated: a newer reading is already counted
@@ -184,11 +186,19 @@ public class ChargingSession
             return;
 
         // The meter only grows, so a smaller value means it was reset and counts from 0 again
-        UsedWh += meterWh >= LastMeterWh
+        var deltaWh = meterWh >= LastMeterWh
             ? meterWh - LastMeterWh
             : meterWh;
 
+        // More than the connector can deliver: a glitch, the next reading is compared with the last good one
+        if (deltaWh > MaxPossibleWh(at - LastMeterAt))
+            return;
+
+        UsedWh += deltaWh;
         LastMeterWh = meterWh;
         LastMeterAt = at;
     }
+
+    private decimal MaxPossibleWh(TimeSpan elapsed) =>
+        MaxPowerWatts * PowerTolerance * elapsed.Ticks / TimeSpan.TicksPerHour;
 }
