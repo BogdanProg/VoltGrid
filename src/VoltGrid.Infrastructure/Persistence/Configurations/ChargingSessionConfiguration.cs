@@ -22,6 +22,8 @@ public class ChargingSessionConfiguration: IEntityTypeConfiguration<ChargingSess
             .HasPrecision(15, 3);
         builder.Property(c => c.MeterStopWh)
             .HasPrecision(15, 3);
+        builder.Property(c => c.UsedWh)
+            .HasPrecision(15, 3);
         builder.HasOne<Connector>()
             .WithMany()
             .HasForeignKey(s => new { s.StationId, s.ConnectorNumber })
@@ -36,7 +38,11 @@ public class ChargingSessionConfiguration: IEntityTypeConfiguration<ChargingSess
             .OnDelete(DeleteBehavior.Restrict);
         // Without this EF would treat the events as a related table
         builder.Ignore(c => c.NewEvents);
-        
+        // Needed only to count the next reading: they live in the events and the snapshot
+        builder.Ignore(c => c.MaxPowerWatts);
+        builder.Ignore(c => c.LastMeterWh);
+        builder.Ignore(c => c.LastMeterAt);
+
         builder.HasIndex(s => new { s.StationId, s.TransactionId }).IsUnique();
         // Completed sessions stay in the table, so the tag is unique only among active ones
         builder.HasIndex(s => s.RfidTagId)

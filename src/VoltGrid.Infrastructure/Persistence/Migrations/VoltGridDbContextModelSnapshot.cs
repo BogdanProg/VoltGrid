@@ -70,6 +70,10 @@ namespace VoltGrid.Infrastructure.Persistence.Migrations
                         .HasMaxLength(36)
                         .HasColumnType("character varying(36)");
 
+                    b.Property<decimal>("UsedWh")
+                        .HasPrecision(15, 3)
+                        .HasColumnType("numeric(15,3)");
+
                     b.Property<int>("Version")
                         .HasColumnType("integer");
 

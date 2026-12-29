@@ -9,8 +9,12 @@ public sealed record SessionSnapshot(
     string RfidTagId,
     Guid TariffId,
     decimal PricePerKwh,
+    int MaxPowerWatts,
     decimal MeterStartWh,
     DateTimeOffset StartTime,
     decimal? MeterStopWh,
     DateTimeOffset? EndTime,
+    decimal UsedWh,
+    decimal LastMeterWh,
+    DateTimeOffset LastMeterAt,
     ChargingSessionStatus Status);
