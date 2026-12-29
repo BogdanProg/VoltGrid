@@ -27,7 +27,15 @@ public class ChargingSessionRepository : IChargingSessionRepository
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         db.ChargingSessions.Add(session);
-        await SaveWithEventsAsync(db, session, ct);
+
+        try
+        {
+            await SaveWithEventsAsync(db, session, ct);
+        }
+        catch (DbUpdateException ex) when (IsTransactionTaken(ex))
+        {
+            throw new DuplicateTransactionException(session.TransactionId, ex);
+        }
     }
     public async Task<ChargingSession?> FindByTransactionAsync(string stationId, string transactionId, CancellationToken ct)
     {
@@ -102,5 +110,12 @@ public class ChargingSessionRepository : IChargingSessionRepository
         {
             SqlState: PostgresErrorCodes.UniqueViolation,
             ConstraintName: "PK_SessionEvents" or "PK_SessionSnapshots"
+        };
+    
+    private static bool IsTransactionTaken(DbUpdateException ex) =>
+        ex.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: "IX_ChargingSessions_StationId_TransactionId"
         };
 }

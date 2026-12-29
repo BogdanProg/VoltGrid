@@ -25,16 +25,16 @@ public class StartTransactionService
     public async Task<StartTransactionOutcome> StartAsync(StartTransactionCommand command, CancellationToken ct)
     {
         // A repeated start gets the first answer again, even if the tag or the tariff has changed since
-        var existing = await _sessions.FindByTransactionAsync(command.StationId, command.TransactionId, ct);
-        if (existing is not null)
-            return ToRepeatOutcome(existing, command);
+        if (await FindRepeatAsync(command, ct) is { } repeat)
+            return repeat;
+
         // What no tag can fix comes first, then the driver's tag
         var connector = await _connectors.FindAsync(command.StationId, command.ConnectorNumber, ct);
         if (connector is null)
             return StartTransactionOutcome.UnknownConnector;
-        
+
         var tariff = await _tariffs.FindAsync(connector.TariffId, ct)
-            ?? throw new InvalidOperationException($"Tariff {connector.TariffId} not found");
+                     ?? throw new InvalidOperationException($"Tariff {connector.TariffId} not found");
         if (!tariff.IsActive)
             return StartTransactionOutcome.TariffInactive;
 
@@ -43,7 +43,7 @@ public class StartTransactionService
             return ToRefusal(authorization.Decision);
 
         if (await _sessions.HasActiveSessionForTagAsync(authorization.TagId, ct))
-            return StartTransactionOutcome.ConcurrentTx;
+            return await FindRepeatAsync(command, ct) ?? StartTransactionOutcome.ConcurrentTx;
 
         var session = ChargingSession.Start(
             stationId: command.StationId,
@@ -55,12 +55,24 @@ public class StartTransactionService
             meterStartWh: command.MeterStartWh,
             at: command.StartTime);
 
-        await _sessions.AddAsync(session, ct);
-        return StartTransactionOutcome.Accepted;
+        try
+        {
+            await _sessions.AddAsync(session, ct);
+            return StartTransactionOutcome.Accepted;
+        }
+        catch (DuplicateTransactionException)
+        {
+            return await FindRepeatAsync(command, ct)
+                   ?? throw new InvalidOperationException($"Transaction {command.TransactionId} is taken but its session is not found");
+        }
     }
 
-    private static StartTransactionOutcome ToRepeatOutcome(ChargingSession existing, StartTransactionCommand command)
+    private async Task<StartTransactionOutcome?> FindRepeatAsync(StartTransactionCommand command, CancellationToken ct)
     {
+        var existing = await _sessions.FindByTransactionAsync(command.StationId, command.TransactionId, ct);
+        if (existing is null)
+            return null;
+
         var tagId = AuthorizationService.NormaliseTag(command.IdTag);
 
         return existing.IsSameStart(command.ConnectorNumber, tagId, command.MeterStartWh, command.StartTime)
