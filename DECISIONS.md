@@ -368,7 +368,7 @@ Cost.
 - After a long gap the limit is high. An hour offline allows 26400 Wh, so a broken reading can pass as a reset.
 - A skipped reading leaves no trace in the log yet.
 - Sessions stored before this stage have no MaxPowerWatts and cannot be read. The test sessions were deleted. In production an old event would get a default value when it is read.
-- 
+
 ## 19. The cost is counted once at the stop and kept as an event
 Stage 6.2, 2026-12-29
 
@@ -393,3 +393,30 @@ Not done on purpose.
 Cost.
 - Sessions stored before this stage have no Currency and cannot be read. The test sessions were deleted.
 - Nothing says whether the price is net or gross. It has to be decided before the invoices at 12.4.
+
+## 20. Kafka carries meter readings for everyone except the session
+Stage 7.1, 2026-12-29
+
+The topic meter-values has 6 partitions and one replica. The key is the station id. Every reader is its own consumer group. Telemetry.Fn will be the first one (8.2), the archive the second (12.3). Topics are created by hand, auto-creation is off.
+
+Money does not depend on Kafka. Gateway still saves MeterRecorded in Postgres, as in decision 13.
+
+Why.
+- Several independent readers need the same reading. Without Kafka Gateway would have to serve all of them while the station waits for a reply.
+- A reader that was down continues from its offset. After a bug is fixed the topic can be read again.
+- Reading SessionEvents instead would load the database with the money. Version is counted per session, so there is no single number to continue from.
+- Without the key the readings of one station could be processed out of order, and a late reading looks like a meter reset.
+- One partition is read by one copy of a reader, so 6 partitions allow up to 6 copies. A station sends a reading every 10 s, so 3000 stations send 300 per second. If one copy handles 50 per second, that is 6 copies. The 50 is a guess and has to be measured.
+- Adding partitions later moves stations to other partitions, and the number cannot be reduced. So there are more than needed today.
+- With auto-creation a typo in a topic name would silently create a new topic.
+
+Not done on purpose.
+- station-events and session-events. Nobody writes or reads them yet.
+
+Checked by hand. ST-001 and ST-003 went to partition 3, ST-002 to partition 0, and the order inside each partition was kept. The topic was still there after docker compose down and up.
+
+Cost.
+- Kafka takes no load off Postgres. From 7.2 every reading is written twice, and the two writes are not one transaction.
+- More than 6 copies of one reader give nothing.
+- There is one broker and one replica. If its disk is lost, unread readings are lost for telemetry, but not for the money.
+- Readings stay in the topic for 7 days, the Kafka default. An older one can only be found in SessionEvents.

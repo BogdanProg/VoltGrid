@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-6.2 is done and the MVP is ready. A session ends with the right cost in the currency of its tariff. The amount is kept as an event and does not change later. Next is 7.1: Kafka.
+7.1 is done. The meter-values topic exists in Kafka and survives a restart of the container. No code uses it yet. Next is 7.2: Gateway writes meter readings to it.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -19,6 +19,7 @@
 - [x] 5.5 Idempotent StartTransaction, one active session per tag (decision 17)
 - [x] 6.1 Used energy from meter deltas, meter reset, power limit (decision 18)
 - [x] 6.2 Cost of a session, counted once at the stop (decision 19)
+- [x] 7.1 Kafka topic for meter readings, partitions, the station id as the key (decision 20)
 
 ## Where things are
 
@@ -69,6 +70,11 @@ Contract
 - Station sends boot_notification 2, heartbeat 3, status_notification 4, authorize 5, start_transaction 6, meter_values 7, stop_transaction 8.
 - Server sends boot_notification_response 2, error 3, heartbeat_response 4, status_notification_response 5, authorize_response 6, start_transaction_response 7, meter_values_response 8, stop_transaction_response 9.
 - Error codes: NOT_ACCEPTED, RETRY_LATER, INVALID_REQUEST.
+
+Kafka
+- One broker in docker-compose. Programs on the Mac use localhost:9093, containers use kafka:9092.
+- Topic meter-values has 6 partitions, the key is the station id. Topics are not created automatically.
+- The data is in the voltgrid-kfdata volume, mounted at /var/lib/kafka/data. One level higher the image puts the data into an anonymous volume and docker compose down loses it.
 
 Seed data
 - ST-001 (Plus, 123) and ST-002 (Pro, 456). Connector 1 is AC at 1.89, connector 2 is DC at 2.79.
@@ -126,7 +132,7 @@ vg ST-002 <<'EOF'
 {"messageId": "8", "stopTransaction": {"transactionId": "0193a8f0-0000-7000-8000-000000000401", "meterStopWh": "3500", "stopTime": "2026-12-29T16:15:00Z"}}
 EOF
 ```
-4 is a glitch and is skipped, 5 is the first reading after a reset, 7 is a repeated stop, 8 is a different stop. UsedWh is 4000, which is 1000 + 500 + 2500. Cost is 7.56 PLN and Version is 7., so all five events are stored, the glitch too.
+4 is a glitch and is skipped, 5 is the first reading after a reset, 7 is a repeated stop, 8 is a different stop. UsedWh is 4000, which is 1000 + 500 + 2500. Cost is 7.56 PLN. Version is 7, so all seven events are stored, the glitch too.
 
 Version conflict. Clean the sessions, send only messages 1 and 2, then paste the whole block. psql takes version 2 and keeps it for 10 s, the stop from Gateway has to wait and try again:
 ```
@@ -222,8 +228,29 @@ docker compose up -d --wait postgres
 
 A full session with the simulator: clean the sessions, start Gateway, then run dotnet run --project src/VoltGrid.Station.Simulator. After about 100 s ST-001 has one Completed session with about 183 Wh used.
 
+Kafka. Create the topic once, and again after docker compose down -v:
+```
+docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic meter-values --partitions 6 --replication-factor 1
+```
+Write six readings:
+```
+docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic meter-values --reader-property parse.key=true --reader-property 'key.separator=|' <<'EOF'
+ST-001|1000
+ST-002|5000
+ST-001|1010
+ST-003|7000
+ST-002|5010
+ST-001|1020
+EOF
+```
+Read the topic from the beginning, Ctrl+C to stop:
+```
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic meter-values --from-beginning --formatter-property print.partition=true --formatter-property print.offset=true --formatter-property print.key=true
+```
+ST-002 is in partition 0. ST-001 and ST-003 are in partition 3, and the readings of each station are in the order they were written.
+
 ## Next
-7.1 in a new chat: Kafka topics, partitions, the stationId key and consumer groups.
+7.2 in a new chat: Gateway writes meter readings to Kafka, acks.
 
 ## Technical debt
 Repo and build
@@ -259,7 +286,7 @@ By stage
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
 - 9.3: move the simulator transport (SendAsync, lock, message ids) into its own class together with the read loop
 - 9.5: kill -9 skips cleanup in Connect, a Redis registry entry would stay behind (TTL, lease)
-- 9: revisit where logic lives. Admission and heartbeat in Gateway, sessions, authorization and tariffs in Charging.Api, statuses to Kafka at 7
+- 9: revisit where logic lives. Admission and heartbeat in Gateway, sessions, authorization and tariffs in Charging.Api, statuses to Kafka when something reads them
 - 10.3: jitter for boot retry (30 s) and status retry (15 s)
 - 10.5: Ctrl+C waits 30 s because streams never end. A disconnect sometimes comes as OperationCanceledException and is logged as fail
 - 14: one database failure gives three fail entries, a client disconnect gives two. EF logs every SQL at Information and a handled version conflict as an error. Tag ids are logged in full, mask them. A stop for an unknown session is only a Warning, add an alert
