@@ -65,6 +65,10 @@ public class StartTransactionService
             return await FindRepeatAsync(command, ct)
                    ?? throw new InvalidOperationException($"Transaction {command.TransactionId} is taken but its session is not found");
         }
+        catch (TagAlreadyChargingException)
+        {
+            return await FindRepeatAsync(command, ct) ?? StartTransactionOutcome.ConcurrentTx;
+        }
     }
 
     private async Task<StartTransactionOutcome?> FindRepeatAsync(StartTransactionCommand command, CancellationToken ct)

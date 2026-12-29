@@ -9,6 +9,7 @@ public class ChargingSessionConfiguration: IEntityTypeConfiguration<ChargingSess
     public void Configure(EntityTypeBuilder<ChargingSession> builder)
     {
         builder.HasKey(c => c.Id);
+        
         builder.Property(c => c.StationId)
             .HasMaxLength(48);
         builder.Property(c => c.TransactionId)
@@ -35,6 +36,11 @@ public class ChargingSessionConfiguration: IEntityTypeConfiguration<ChargingSess
             .OnDelete(DeleteBehavior.Restrict);
         // Without this EF would treat the events as a related table
         builder.Ignore(c => c.NewEvents);
+        
         builder.HasIndex(s => new { s.StationId, s.TransactionId }).IsUnique();
+        // Completed sessions stay in the table, so the tag is unique only among active ones
+        builder.HasIndex(s => s.RfidTagId)
+            .IsUnique()
+            .HasFilter($"\"Status\" = {(int)ChargingSessionStatus.Active}");
     }
 }

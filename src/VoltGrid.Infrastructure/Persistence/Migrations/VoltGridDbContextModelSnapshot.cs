@@ -75,7 +75,9 @@ namespace VoltGrid.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("RfidTagId");
+                    b.HasIndex("RfidTagId")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 1");
 
                     b.HasIndex("TariffId");
 

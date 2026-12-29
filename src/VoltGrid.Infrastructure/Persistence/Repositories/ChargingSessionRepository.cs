@@ -36,6 +36,10 @@ public class ChargingSessionRepository : IChargingSessionRepository
         {
             throw new DuplicateTransactionException(session.TransactionId, ex);
         }
+        catch (DbUpdateException ex) when (IsTagCharging(ex))
+        {
+            throw new TagAlreadyChargingException(session.RfidTagId, ex);
+        }
     }
     public async Task<ChargingSession?> FindByTransactionAsync(string stationId, string transactionId, CancellationToken ct)
     {
@@ -117,5 +121,11 @@ public class ChargingSessionRepository : IChargingSessionRepository
         {
             SqlState: PostgresErrorCodes.UniqueViolation,
             ConstraintName: "IX_ChargingSessions_StationId_TransactionId"
+        };
+    private static bool IsTagCharging(DbUpdateException ex) =>
+        ex.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: "IX_ChargingSessions_RfidTagId"
         };
 }
