@@ -15,6 +15,12 @@ public class ChargingSession
     public decimal PricePerKwh{ get; private set;}
     public decimal MeterStartWh{ get; private set;}
     public decimal? MeterStopWh { get; private set; }
+    public decimal UsedWh { get; private set; }
+    
+    public decimal LastMeterWh { get; private set; }
+    
+    public DateTimeOffset LastMeterAt { get; private set; }
+    
     public ChargingSessionStatus Status { get; private set; }
 
     public int Version { get; private set; }
@@ -142,15 +148,23 @@ public class ChargingSession
                 MeterStartWh = started.MeterStartWh;
                 StartTime = started.StartedAt;
                 Status = ChargingSessionStatus.Active;
+                LastMeterWh = started.MeterStartWh;
+                LastMeterAt = started.StartedAt;
                 break;
 
             case SessionStopped stopped:
+                CountUsage(stopped.MeterStopWh, stopped.StoppedAt);
                 MeterStopWh = stopped.MeterStopWh;
                 EndTime = stopped.StoppedAt;
                 Status = ChargingSessionStatus.Completed;
                 break;
 
-            case MeterRecorded:
+            case MeterRecorded recorded:
+                // The stop closes the bill, a reading after it stays only in the history
+                if (Status == ChargingSessionStatus.Active)
+                    CountUsage(recorded.MeterWh, recorded.MeasuredAt);
+                break;
+
             case ConflictingStopReceived:
                 break;
 
@@ -158,7 +172,23 @@ public class ChargingSession
                 throw new InvalidOperationException(
                     $"Session event {sessionEvent.GetType().Name} is not handled.");
         }
+        
+        
 
         Version++;
+    }
+    private void CountUsage(decimal meterWh, DateTimeOffset at)
+    {
+        // Late or repeated: a newer reading is already counted
+        if (at <= LastMeterAt)
+            return;
+
+        // The meter only grows, so a smaller value means it was reset and counts from 0 again
+        UsedWh += meterWh >= LastMeterWh
+            ? meterWh - LastMeterWh
+            : meterWh;
+
+        LastMeterWh = meterWh;
+        LastMeterAt = at;
     }
 }
