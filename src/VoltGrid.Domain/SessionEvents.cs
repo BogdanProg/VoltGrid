@@ -20,3 +20,6 @@ public sealed record SessionStopped(decimal MeterStopWh, DateTimeOffset StoppedA
 
 // The first stop stays valid, this one is kept only for disputes
 public sealed record ConflictingStopReceived(decimal MeterStopWh, DateTimeOffset StoppedAt) : SessionEvent;
+
+// Decided once at the stop: replay takes the amount from here and does not count it again
+public sealed record CostCalculated(decimal UsedWh, decimal Cost) : SessionEvent;

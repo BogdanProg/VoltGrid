@@ -8,21 +8,39 @@ public class ChargingSession
     private ChargingSession() {}
 
     public Guid Id { get; private set; }
+    
     public DateTimeOffset StartTime { get; private set; }
+    
     public DateTimeOffset? EndTime { get; private set; }
+    
     public string StationId { get; private set; } = null!;
+    
     public int ConnectorNumber { get; private set; }
+    
     public string TransactionId { get; private set; } = null!;
+    
     public string RfidTagId { get; private set; } = null!;
+    
     public Guid TariffId { get; private set; }
+    
     public decimal PricePerKwh { get; private set; }
+    
     public int MaxPowerWatts { get; private set; }
+    
     public decimal MeterStartWh { get; private set; }
+    
     public decimal? MeterStopWh { get; private set; }
+    
     public decimal UsedWh { get; private set; }
+    
+    public decimal? Cost { get; private set; }
+    
     public decimal LastMeterWh { get; private set; }
+    
     public DateTimeOffset LastMeterAt { get; private set; }
+    
     public ChargingSessionStatus Status { get; private set; }
+    
 
     public int Version { get; private set; }
 
@@ -111,6 +129,7 @@ public class ChargingSession
                 return FinishOutcome.AlreadyFinished;
 
             Raise(new ConflictingStopReceived(meterStopWh, endTime));
+            Raise(new CostCalculated(UsedWh, CalculateCost()));
             return FinishOutcome.ConflictingStop;
         }
 
@@ -173,6 +192,11 @@ public class ChargingSession
                     CountUsage(recorded.MeterWh, recorded.MeasuredAt);
                 break;
 
+            case CostCalculated calculated:
+                UsedWh = calculated.UsedWh;
+                Cost = calculated.Cost;
+                break;
+            
             case ConflictingStopReceived:
                 break;
 
@@ -206,4 +230,7 @@ public class ChargingSession
 
     private decimal MaxPossibleWh(TimeSpan elapsed) =>
         MaxPowerWatts * PowerTolerance * elapsed.Ticks / TimeSpan.TicksPerHour;
+    
+    private decimal CalculateCost() =>
+        Math.Round(UsedWh * PricePerKwh / 1000m, 2, MidpointRounding.AwayFromZero);
 }
