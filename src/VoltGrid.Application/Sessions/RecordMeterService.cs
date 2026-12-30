@@ -1,13 +1,16 @@
+using VoltGrid.Application.Telemetry;
 namespace VoltGrid.Application.Sessions;
 
 public class RecordMeterService
 {
     private const int MaxAttempts = 3;
     private readonly IChargingSessionRepository _sessions;
+    private readonly IMeterReadingPublisher _publisher;
 
-    public RecordMeterService(IChargingSessionRepository sessions)
+    public RecordMeterService(IChargingSessionRepository sessions, IMeterReadingPublisher publisher)
     {
         _sessions = sessions;
+        _publisher = publisher;
     }
 
     // Returns false when the session is unknown
@@ -34,6 +37,9 @@ public class RecordMeterService
 
         session.RecordMeter(command.MeterWh, command.MeasuredAt);
         await _sessions.UpdateAsync(session, ct);
+        
+        _publisher.Publish(new MeterReading(
+            command.StationId, command.TransactionId, command.MeterWh, command.MeasuredAt));
         return true;
     }
 }

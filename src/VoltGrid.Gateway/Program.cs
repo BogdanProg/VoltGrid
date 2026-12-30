@@ -5,6 +5,9 @@ using VoltGrid.Infrastructure.Persistence;
 using VoltGrid.Application.Authorization;
 using VoltGrid.Infrastructure.Persistence.Repositories;
 using VoltGrid.Application.Sessions;
+using Confluent.Kafka;
+using VoltGrid.Application.Telemetry;
+using VoltGrid.Infrastructure.Messaging;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -15,6 +18,11 @@ var connectionString = builder.Configuration.GetConnectionString("Postgres")
 
 builder.Services.AddDbContextFactory<VoltGridDbContext>(options =>
     options.UseNpgsql(connectionString));
+
+var kafkaServers = builder.Configuration.GetConnectionString("Kafka")
+                   ?? throw new InvalidOperationException("Connection string 'Kafka' not found");
+
+builder.Services.AddSingleton(new ProducerConfig { BootstrapServers = kafkaServers });
 
 builder.Services.AddSingleton<BootNotificationHandler>();
 
@@ -47,6 +55,8 @@ builder.Services.AddSingleton<StopTransactionHandler>();
 builder.Services.AddSingleton<MeterValuesHandler>();
 
 builder.Services.AddSingleton<RecordMeterService>();
+
+builder.Services.AddSingleton<IMeterReadingPublisher, KafkaMeterReadingPublisher>();
 
 var app = builder.Build();
 
