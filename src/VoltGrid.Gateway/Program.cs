@@ -22,7 +22,14 @@ builder.Services.AddDbContextFactory<VoltGridDbContext>(options =>
 var kafkaServers = builder.Configuration.GetConnectionString("Kafka")
                    ?? throw new InvalidOperationException("Connection string 'Kafka' not found");
 
-builder.Services.AddSingleton(new ProducerConfig { BootstrapServers = kafkaServers });
+builder.Services.AddSingleton(new ProducerConfig
+{
+    BootstrapServers = kafkaServers,
+    Acks = Acks.All,
+    EnableIdempotence = true,
+    // Same hash as the Kafka console tools, so a key always lands in the same partition
+    Partitioner = Partitioner.Murmur2Random
+});
 
 builder.Services.AddSingleton<BootNotificationHandler>();
 
