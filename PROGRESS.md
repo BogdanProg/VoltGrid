@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Current stage
-7.1 is done. The meter-values topic exists in Kafka and survives a restart of the container. No code uses it yet. Next is 7.2: Gateway writes meter readings to it.
+7.2 is done. Gateway writes every recorded meter reading to Kafka. Nobody reads the topic yet. Next is 7.3: a test consumer, offsets and lag.
 
 ## Done
 - [x] 0.1-0.2 Solution skeleton, 7 projects, docker-compose with postgres, redis and kafka
@@ -20,6 +20,7 @@
 - [x] 6.1 Used energy from meter deltas, meter reset, power limit (decision 18)
 - [x] 6.2 Cost of a session, counted once at the stop (decision 19)
 - [x] 7.1 Kafka topic for meter readings, partitions, the station id as the key (decision 20)
+- [x] 7.2 Gateway publishes meter readings to Kafka, acks, idempotent producer (decision 21)
 
 ## Where things are
 
@@ -41,7 +42,7 @@ Application and Infrastructure
 - AuthorizationService returns the decision together with the normalised tag id.
 - StartTransactionService first looks for a session with the same station and transaction id. Found with the same data it is AlreadyStarted, with different data ConflictingStart. Then it checks connector, tariff, tag and an active session for the tag, in that order. Then ChargingSession.Start and save.
 - Two unique indexes on ChargingSessions stop simultaneous starts: (StationId, TransactionId), and RfidTagId among active sessions only. The repository turns them into DuplicateTransactionException and TagAlreadyChargingException. The index names are written in ChargingSessionRepository, so renaming an index means changing them there.
-- StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves when there is a new event. RecordMeterService does the same with ChargingSession.RecordMeter. Both read the session again after a version conflict, three attempts at most.
+- StopTransactionService finds the session by station and transaction id, calls ChargingSession.Finish and saves when there is a new event. RecordMeterService does the same with ChargingSession.RecordMeter. Both read the session again after a version conflict, three attempts at most. After the save RecordMeterService publishes the reading.
 - Ports live in Application, repositories in Infrastructure. Every call gets a short-lived DbContext from the factory, so UpdateAsync saves a detached session with Update.
 
 Used energy
@@ -74,6 +75,9 @@ Contract
 Kafka
 - One broker in docker-compose. Programs on the Mac use localhost:9093, containers use kafka:9092.
 - Topic meter-values has 6 partitions, the key is the station id. Topics are not created automatically.
+- RecordMeterService calls IMeterReadingPublisher from Application/Telemetry. KafkaMeterReadingPublisher in Infrastructure/Messaging is the only class that talks to Kafka.
+- There is one producer for the whole Gateway. Its settings are in Program.cs, the address is ConnectionStrings:Kafka in appsettings.Development.json.
+- Publish does not wait for Kafka. A reading that does not arrive within 5 minutes is an error in the Gateway log.
 - The data is in the voltgrid-kfdata volume, mounted at /var/lib/kafka/data. One level higher the image puts the data into an anonymous volume and docker compose down loses it.
 
 Seed data
@@ -247,10 +251,26 @@ Read the topic from the beginning, Ctrl+C to stop:
 ```
 docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic meter-values --from-beginning --formatter-property print.partition=true --formatter-property print.offset=true --formatter-property print.key=true
 ```
-ST-002 is in partition 0. ST-001 and ST-003 are in partition 3, and the readings of each station are in the order they were written.
+ST-002 is in partition 0. ST-001 and ST-003 are in partition 3, and the readings of each station are in the order they were written. Readings from Gateway go to the same partitions.
+
+Kafka down during a session. Clean the sessions and look at the offsets:
+```
+docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic meter-values
+```
+The last number of meter-values:3 is where the new readings will start. Start Gateway and the simulator, wait for two meter lines in the simulator log and run:
+```
+docker compose stop kafka
+sleep 30
+docker compose up -d --wait kafka
+```
+The simulator goes on as usual. Gateway prints rdkafka lines about a refused connection. When the session is over, look at the offsets again. Partition 3 has 6 more. Read them, with your number instead of 18:
+```
+docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic meter-values --partition 3 --offset 18 --max-messages 6 --formatter-property print.offset=true
+```
+MeterWh only grows, nothing is missing and nothing is there twice. SessionEvents has the same 6 readings.
 
 ## Next
-7.2 in a new chat: Gateway writes meter readings to Kafka, acks.
+7.3 in a new chat: a test consumer, offsets and lag.
 
 ## Technical debt
 Repo and build
@@ -281,6 +301,7 @@ Simulator
 
 By stage
 - 12.4: decide if the tariff price is net or gross. Correct an issued cost with a new event, like a credit note
+- 8.3: the topic can have the same reading twice and it has glitches too, the reader must expect both
 - 8.4: LastHeartbeat is not updated while the database is down. Sessions stay Active after a station restart or when a stop never comes, and only their readings show how much was used
 - 8.4 / 9.4: the server does not refuse a second active session on one connector. A unique index would block the connector for every driver when an old session hangs, so close hung sessions first
 - 9.1: two streams with the same station-id are both accepted, the new one should evict the old
@@ -289,5 +310,6 @@ By stage
 - 9: revisit where logic lives. Admission and heartbeat in Gateway, sessions, authorization and tariffs in Charging.Api, statuses to Kafka when something reads them
 - 10.3: jitter for boot retry (30 s) and status retry (15 s)
 - 10.5: Ctrl+C waits 30 s because streams never end. A disconnect sometimes comes as OperationCanceledException and is logged as fail
-- 14: one database failure gives three fail entries, a client disconnect gives two. EF logs every SQL at Information and a handled version conflict as an error. Tag ids are logged in full, mask them. A stop for an unknown session is only a Warning, add an alert
+- 11: outbox for what goes to Kafka, when session events are published and must not be lost
+- 14: one database failure gives three fail entries, a client disconnect gives two. EF logs every SQL at Information and a handled version conflict as an error. Tag ids are logged in full, mask them. A stop for an unknown session is only a Warning, add an alert. The same for a reading that did not reach Kafka. The Kafka client prints its own lines to the console, send them through ILogger
 - 16: unit tests for the authorization rule, the start order and Finish. TimeProvider instead of DateTimeOffset.UtcNow in Application

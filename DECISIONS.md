@@ -420,3 +420,33 @@ Cost.
 - More than 6 copies of one reader give nothing.
 - There is one broker and one replica. If its disk is lost, unread readings are lost for telemetry, but not for the money.
 - Readings stay in the topic for 7 days, the Kafka default. An older one can only be found in SessionEvents.
+
+## 21. A reading goes to Kafka after Postgres and the station does not wait for it
+Stage 7.2, 2027-01-01
+
+RecordMeterService saves the reading and then calls IMeterReadingPublisher. KafkaMeterReadingPublisher puts it into the buffer of the producer and returns at once. A background thread sends it. A reading that was lost on the way is an error in the Gateway log, the station never hears about it.
+
+The key is the station id, the value is MeterReading as JSON. Readings of an unknown session are not published.
+
+Producer settings. Acks is All, idempotence is on, the partitioner is Murmur2Random. The rest is default, so a reading waits in the buffer for up to 5 minutes.
+
+Why.
+- The station cannot repair our Kafka. For the money the reading is already saved, so the answer is an empty reply and not RETRY_LATER.
+- Waiting would block the whole stream. With Kafka down ProduceAsync waits up to 5 minutes, and the station drops the link after 35 s.
+- Postgres goes first, so the topic never has a reading that the session does not have.
+- The station does not wait for Kafka, so waiting for all replicas costs it nothing.
+- When the answer of Kafka is lost, the producer sends the reading again. With idempotence Kafka recognises it and does not write it twice. The order inside a partition is kept too, and a late reading would look like a meter reset.
+- The .NET client hashes the key with CRC32, the Kafka tools use murmur2. ST-001 went to partition 5 from Gateway and to 3 from the console. Everyone who writes to a topic has to use the same hash.
+- MeterReading is separate from RecordMeterCommand. The command can change, the messages in the topic stay as they are.
+
+Not done on purpose.
+- Transactional outbox. The message would be saved in one transaction with the event and sent to Kafka later, so nothing could be lost. Money does not need it. Back to it at 11, when session events go to Kafka.
+
+Checked by hand. Readings of ST-001 from Gateway go to partition 3, the same as from the console.
+
+Cost.
+- Telemetry loses a reading when Kafka is down for more than 5 minutes or Gateway is killed. The reading is still in SessionEvents.
+- A station can send the same reading twice, and then the topic has it twice. Idempotence does not help here. The reader has to handle it (8.3).
+- Glitches are published too. The reader gets the raw meter, without the rules of CountUsage.
+- With one broker Acks All means one copy.
+- After a fatal producer error nothing is published until Gateway is restarted, and only the log shows it.
